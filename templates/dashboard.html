@@ -5,7 +5,7 @@
   .tab-content.active { display: block; }
   .pos-grid { display: grid; grid-template-columns: 1fr 440px; gap: 20px; font-family: sans-serif; }
   .card { background: #fff; padding: 15px; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.12); margin-bottom: 15px; }
-  .search-results-box { max-height: 180px; overflow-y: auto; border: 1px solid #ddd; margin-top: 5px; border-radius: 4px; }
+  .search-results-box { overflow-y: auto; border: 1px solid #ddd; margin-top: 5px; border-radius: 4px; }
   .product-row { display: flex; justify-content: space-between; align-items: center; padding: 8px; border-bottom: 1px solid #eee; }
   .product-row:hover { background: #f8f9fa; }
   .cart-table, .data-table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 0.88rem; }
@@ -100,7 +100,7 @@ input, select, textarea {
     <button class="tab-btn" data-roles="admin" onclick="showTab('bags-tab'); loadBagPrices();">Bag prices</button>
   </div></section>
 </div>
-  <div class="app-sidebar-footer"><div><span class="sidebar-status-dot"></span><span id="app-sidebar-user">Cashier</span></div><div id="app-sidebar-location">Current outlet</div><div id="till-state-mirror">Till status loading…</div></div>
+  <div class="app-sidebar-footer"><div><span class="sidebar-status-dot"></span><span id="app-sidebar-user">Cashier</span></div><div id="app-sidebar-location">Current outlet</div><div id="till-state-mirror">Till status loading…</div><button type="button" class="sidebar-logout" onclick="appLogout()"><svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="M9 4H5v16h4M16 8l4 4-4 4M20 12H9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg> Log out</button></div>
 </aside>
 <main class="app-main">
 <div class="app-page-heading"><div><h1 id="module-heading-title">Dashboard</h1></div><p id="module-heading-subtitle">Your branch operations at a glance</p></div>
@@ -123,8 +123,8 @@ input, select, textarea {
 <script src="/static/js/main.js?v={{ asset_v("js/main.js") }}"></script>
 <script src="/static/js/pos.js?v={{ asset_v("js/pos.js") }}"></script>
 <script src="/static/js/customer_statement.js?v=1"></script>
-<script src="/static/js/factory.js?v=18"></script>
-<script src="/static/js/nutrition.js?v=2"></script>
+<script src="/static/js/factory.js?v=19"></script>
+<script src="/static/js/nutrition.js?v=3"></script>
 <script src="/static/js/reports.js?v=4"></script>
 </main>
 </div>

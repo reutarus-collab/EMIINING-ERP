@@ -216,7 +216,7 @@ function searchProducts() {
     else if (noStock) btns = packOptions.map(o => `<button type="button" class="pack-btn is-out" aria-disabled="true" data-name="${escHtml(i.name)}" onclick="posToast(this.dataset.name + ' is out of stock')"><span>${escHtml(o.label)}</span><strong>KSh ${kes(o.price)}</strong></button>`).join('') || '<button class="btn-sm" disabled>Out of stock</button>';
     else btns = packOptions.map(o => { const n = inCart(o); return `<button type="button" class="pack-btn${n ? ' in-cart' : ''}" aria-label="Add ${escHtml(i.name)}, ${escHtml(o.label)}, KSh ${kes(o.price)}" onclick="addToCart(${i.id}, ${o.pack_kg})"><span>${escHtml(o.label)}${n ? ' ×' + kes(n) : ''}</span><strong>KSh ${kes(o.price)}</strong><span class="pack-add-mark" aria-hidden="true">+</span></button>`; }).join('');
     return `<article class="pos-product-card">
-      <div class="product-card-meta"><span class="product-category">${escHtml(i.category)}</span><span class="product-stock ${noStock ? 'is-out' : (lowStock ? 'is-low' : 'is-ok')}">${i.is_service ? 'Service' : (noStock ? 'Out of stock' : `${kes(Math.round(stock))} kg`)}</span></div>
+      <div class="product-card-meta"><span class="product-category">${escHtml(i.category)}</span><span class="product-stock ${noStock ? 'is-out' : (lowStock ? 'is-low' : 'is-ok')}">${i.is_service ? 'Service' : (noStock ? 'Out of stock' : `${fmtKg(stock)} kg`)}</span></div>
       <h3>${escHtml(i.name)}</h3>
       <p class="product-card-note">${i.is_service ? 'Charged per kilogram; customer grain is not company stock.' : (lowStock ? 'Low stock · less than one configured pack remains.' : 'Choose a configured pack size.')}</p>
       <div class="product-pack-options">${btns}</div></article>`;
@@ -298,6 +298,14 @@ function stockAllows(item, packKg, qty, excludeIdx) {
   if (kg > avail + 0.0001) { alert(`Only ${avail.toFixed(2)} kg of ${item.name} in stock at this outlet.`); return false; }
   return true;
 }
+const MIN_QTY = 0.1;                                  // smallest loose-kg sale line (100 g)
+const roundQty = q => Math.round(q * 1000) / 1000;
+function fmtKg(v) { v = Number(v) || 0; return v < 10 ? String(Number(v.toFixed(2))) : kes(Math.round(v)); }
+// Loose-kg lines move in quarter-kg steps below 1 kg and whole kg above it; bags always move by whole bags.
+function qtyStep(c, dir) {
+  if (c.bag_size_kg !== 1) return 1;
+  return (dir > 0 ? c.qty < 1 : c.qty <= 1) ? 0.25 : 1;
+}
 function addToCart(itemId, packKg) {
   const item = catalogCache.find(i => i.id === itemId);
   if (!item) return;
@@ -305,20 +313,39 @@ function addToCart(itemId, packKg) {
   if (options.length === 0) return alert('This item has no price set.');
   const chosen = (packKg != null && options.find(o => Math.abs(o.pack_kg - packKg) < 0.0005)) || options[0];
   const existing = cart.find(c => c.id === item.id && c.bag_size_kg === chosen.pack_kg);
-  if (!stockAllows(item, chosen.pack_kg, (existing ? existing.qty : 0) + 1, existing ? cart.indexOf(existing) : -1)) return;
+  const exIdx = existing ? cart.indexOf(existing) : -1;
+  // Less than 1 kg left in stock: sell what is there instead of refusing the whole kilogram.
+  let addQty = 1;
+  if (!item.is_service && chosen.pack_kg === 1) {
+    let used = 0; cart.forEach(c => { if (c.id === item.id) used += c.qty * c.bag_size_kg; });
+    const room = Number(item.available_stock_kg || 0) - used;
+    if (room > 0.0001 && room < 1) addQty = Math.max(0.01, Math.floor(room * 100) / 100);
+  }
+  const nextQty = roundQty((existing ? existing.qty : 0) + addQty);
+  if (!stockAllows(item, chosen.pack_kg, nextQty, exIdx)) return;
   if (existing) {
-      existing.qty += 1;
+      existing.qty = nextQty;
   } else {
       cart.push({ id: item.id, name: item.name, options: options, bag_size_kg: chosen.pack_kg,
-                  unit_type: chosen.pack_kg === 1 ? 'KG' : 'BAG', unit_price: chosen.price, qty: 1 });
+                  unit_type: chosen.pack_kg === 1 ? 'KG' : 'BAG', unit_price: chosen.price, qty: addQty });
   }
   renderCart();
 }
 function bumpQty(idx, delta) {
   const c = cart[idx]; if (!c) return;
-  const next = Math.max(1, c.qty + delta);
+  let next = roundQty(c.qty + delta * qtyStep(c, delta));
+  next = Math.max(c.bag_size_kg === 1 ? MIN_QTY : 1, next);
   if (delta > 0) { const item = catalogCache.find(i => i.id === c.id); if (item && !stockAllows(item, c.bag_size_kg, next, idx)) return; }
   c.qty = next; renderCart();
+}
+function setQty(idx, raw) {
+  const c = cart[idx]; if (!c) return;
+  let v = parseFloat(raw);
+  if (!isFinite(v) || v <= 0) v = c.qty;               // blank or junk: keep the old quantity, do not jump to 1
+  v = roundQty(Math.max(MIN_QTY, v));
+  const item = catalogCache.find(i => i.id === c.id);
+  if (item && v > c.qty && !stockAllows(item, c.bag_size_kg, v, idx)) v = c.qty;
+  c.qty = v; renderCart();
 }
 function updateCartUnit(idx, packKg) {
   const line = cart[idx];
@@ -344,7 +371,7 @@ function calculateChange() {
 function renderCart() {
   if (tenderState) { tenderState = null; resetPaymentLines(); }   // total changed: pick the payment again
   const tbody = document.getElementById('cart-body');
-  const itemCount = cart.reduce((sum, item) => sum + (Number(item.qty) || 0), 0);
+  const itemCount = cart.length;   // product lines, not kilograms: 50 kg of bran is one item
   const countLabel = itemCount + (itemCount === 1 ? ' item' : ' items');
   const stageCount = document.getElementById('pos-cart-count'); if (stageCount) stageCount.textContent = itemCount;
   const stickyCount = document.getElementById('sticky-count'); if (stickyCount) stickyCount.textContent = countLabel;
@@ -371,7 +398,7 @@ function renderCart() {
     tbody.innerHTML += `<div class="cart-row">
       <div class="cart-row-main"><b>${escHtml(c.name)}</b><select class="cart-pack-select" aria-label="Pack size for ${escHtml(c.name)}" onchange="updateCartUnit(${idx}, this.value)">${opts}</select></div>
       <button type="button" class="cart-x" aria-label="Remove ${escHtml(c.name)}" onclick="cart.splice(${idx}, 1); renderCart()">×</button>
-      <div class="qty-step"><button type="button" aria-label="Decrease ${escHtml(c.name)} quantity" onclick="bumpQty(${idx}, -1)">−</button><input type="number" aria-label="${escHtml(c.name)} quantity" inputmode="decimal" value="${c.qty}" step="any" min="0.1" onchange="cart[${idx}].qty=Math.max(0.1, parseFloat(this.value)||1); renderCart()" /><button type="button" aria-label="Increase ${escHtml(c.name)} quantity" onclick="bumpQty(${idx}, 1)">+</button></div>
+      <div class="qty-step"><button type="button" aria-label="Decrease ${escHtml(c.name)} quantity" onclick="bumpQty(${idx}, -1)">−</button><input type="number" aria-label="${escHtml(c.name)} quantity" inputmode="decimal" value="${c.qty}" step="any" min="0.1" onchange="setQty(${idx}, this.value)" /><button type="button" aria-label="Increase ${escHtml(c.name)} quantity" onclick="bumpQty(${idx}, 1)">+</button></div>
       <div class="cart-row-total">${kes(lineTotal)}</div>
     </div>`;
   });
@@ -449,7 +476,7 @@ function showHeldSales() {
   const list = heldSales(), today = new Date().toDateString();
   const rows = list.length ? list.map(h => {
     const when = new Date(h.ts), old = when.toDateString() !== today;
-    const n = h.cart.reduce((sum, c) => sum + (Number(c.qty) || 0), 0);
+    const n = h.cart.length;
     return `<div class="held-row${old ? ' is-old' : ''}"><div class="held-top"><b>${escHtml(h.label)}</b><span>${old ? when.toLocaleDateString() + ' ' : ''}${when.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}</span></div>
       <div class="held-mid"><span>${n} ${n === 1 ? 'item' : 'items'}</span><b>KSh ${kes(heldTotal(h))}</b></div>
       <div class="held-actions"><button type="button" class="btn-primary" onclick="resumeHeld('${h.id}')">Resume</button><button type="button" class="btn-sm" style="color:#b42318" onclick="deleteHeld('${h.id}')">Delete</button></div></div>`;

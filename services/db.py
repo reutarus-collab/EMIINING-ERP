@@ -18,7 +18,7 @@ def _migrate_location_schema():
         'order_headers': {'location_id': 'INTEGER', 'till_session_id': 'INTEGER'},
         'order_lines': {'unit_cost_per_kg': 'FLOAT NOT NULL DEFAULT 0'},
         'payment_splits': {'channel_fee': 'FLOAT NOT NULL DEFAULT 0'},
-        'feed_ingredients': {'is_active': 'BOOLEAN NOT NULL DEFAULT 1',
+        'feed_ingredients': {'replacement_cost_per_kg': 'FLOAT DEFAULT 0', 'is_active': 'BOOLEAN NOT NULL DEFAULT 1', 'is_favourite': 'BOOLEAN NOT NULL DEFAULT 0',
                              'crude_fiber_pct': 'FLOAT NOT NULL DEFAULT 0',
                              'max_inclusion_pct': 'FLOAT NOT NULL DEFAULT 100',
                              'calcium_pct': 'FLOAT NOT NULL DEFAULT 0',
@@ -72,11 +72,16 @@ def _migrate_location_schema():
                           'discount_approver': 'VARCHAR(100)', 'balance_after': 'FLOAT',
                           'offline_sold_at': 'DATETIME'},
         'order_lines': {'qty_kg': 'FLOAT'},
+        'saved_formulas': {'is_archived': 'BOOLEAN NOT NULL DEFAULT 0', 'archived_at': 'DATETIME'},
+        'saved_formula_lines': {'manual_cost': 'FLOAT'},
     }
     if db.engine.dialect.name != 'sqlite':
         additions['till_sessions']['opened_at'] = 'TIMESTAMP'
         additions['till_sessions']['closed_at'] = 'TIMESTAMP'
         additions['feed_ingredients']['is_active'] = 'BOOLEAN NOT NULL DEFAULT TRUE'
+        additions['feed_ingredients']['is_favourite'] = 'BOOLEAN NOT NULL DEFAULT FALSE'
+        additions['saved_formulas']['is_archived'] = 'BOOLEAN NOT NULL DEFAULT FALSE'
+        additions['saved_formulas']['archived_at'] = 'TIMESTAMP'
     with db.engine.begin() as conn:
         for table, columns in additions.items():
             if table not in inspector.get_table_names():

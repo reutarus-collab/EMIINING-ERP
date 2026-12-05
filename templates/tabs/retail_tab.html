@@ -200,10 +200,10 @@
   <div class="card">
     <div class="retail-pricelist" style="margin:8px 0 12px"><a class="btn-sm btn-primary" href="/api/price-list.pdf" target="_blank" rel="noopener">Generate price list (PDF)</a></div>
   <h3>Retail Pricing (admin only)</h3>
-    <p style="font-size:.9rem;color:#666">Items with no price cannot be sold. Price must be above cost.</p>
+    <p style="font-size:.9rem;color:#666">Items with no price cannot be sold. Price must be above cost. Tap the star to put an item on the customer price list; the PDF contains only starred items.</p>
     <table class="data-table">
-      <thead><tr><th>Item</th><th>Cost / kg</th><th>Retail / kg</th><th>Margin</th><th></th></tr></thead>
-      <tbody id="price-body"><tr><td colspan="5">Loading...</td></tr></tbody>
+      <thead><tr><th title="Starred items make up the price list">&#9733;</th><th>Item</th><th>Cost / kg</th><th>Retail / kg</th><th>Margin</th><th></th></tr></thead>
+      <tbody id="price-body"><tr><td colspan="6">Loading...</td></tr></tbody>
     </table>
     <div id="price-msg" style="margin-top:10px"></div>
   </div>
@@ -501,14 +501,22 @@ async function loadDailyReport() {
 async function loadPrices() {
   const body = document.getElementById('price-body');
   const r = await fetch('/api/admin/prices', {credentials: 'same-origin'});
-  if (!r.ok) { body.innerHTML = '<tr><td colspan="5">Admin only.</td></tr>'; return; }
+  if (!r.ok) { body.innerHTML = '<tr><td colspan="6">Admin only.</td></tr>'; return; }
   const rows = await r.json();
   body.innerHTML = rows.map(i => {
     const m = i.margin_pct === null ? '<span style="color:#b00;font-weight:bold">NO PRICE</span>' : i.margin_pct + '%';
-    return `<tr><td>${retailEsc(i.name)}</td><td>${i.cost_per_kg.toFixed(2)}</td>
+    return `<tr><td><button type="button" class="link-btn" aria-label="Toggle price list star" style="font-size:20px;color:${i.is_favourite ? '#e5a50a' : '#aaa'}" onclick="toggleFavourite(${i.id}, ${!i.is_favourite})">&#9733;</button></td><td>${retailEsc(i.name)}</td><td>${i.cost_per_kg.toFixed(2)}</td>
       <td><input type="number" min="0" step="0.01" id="price-${i.id}" value="${i.retail_price_per_kg || ''}" style="width:110px;padding:6px"></td>
       <td>${m}</td><td><button class="btn-sm btn-primary" onclick="savePrice(${i.id})">Save</button></td></tr>`;
   }).join('');
+}
+async function toggleFavourite(id, on) {
+  const r = await fetch('/api/admin/favourite', {
+    method: 'POST', credentials: 'same-origin',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({id: id, favourite: on})
+  });
+  if (r.ok) loadPrices();
 }
 async function savePrice(id) {
   const price = parseFloat(document.getElementById('price-' + id).value);
@@ -533,6 +541,16 @@ async function savePrice(id) {
       <input type="search" id="cust-search" placeholder="Search customers (name, phone, outlet)..." oninput="renderCustAdmin()" style="flex:1 1 220px;min-width:0" aria-label="Search customers">
       <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="cust-debt-only" onchange="renderCustAdmin()"> Owing only</label>
     </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+      <label style="display:flex;gap:6px;align-items:center">Sort
+        <select id="cust-sort" onchange="setCustSort(this.value)" aria-label="Sort customers">
+          <option value="outlet">Outlet, then name</option>
+          <option value="name">Name A–Z</option>
+          <option value="debt">Highest debt first</option>
+        </select></label>
+      <label style="display:flex;gap:6px;align-items:center">Outlet
+        <select id="cust-outlet" onchange="renderCustAdmin()" aria-label="Filter by outlet"><option value="">All outlets</option></select></label>
+    </div>
     <div id="cust-debt-total" style="font-weight:600;margin-bottom:6px"></div>
     <p style="font-size:.9rem;color:#666">Customers created at the till start at a limit of 0. Set a limit here to allow credit sales. <b>Delete</b> only works for a customer with no history. For a duplicate with sales or debt, use <b>Merge</b>.</p>
     <table class="data-table">
@@ -550,7 +568,9 @@ async function loadCustAdmin() {
     const r = await fetch('/api/customers?all=1', {credentials: 'same-origin'});
     const rows = await r.json();
     if (!r.ok || !Array.isArray(rows)) throw new Error((rows && rows.message) || ('HTTP ' + r.status));
-    window.custAdminRows = rows.slice().sort((a, b) => String(a.name).localeCompare(String(b.name), undefined, {sensitivity: 'base'}));
+    window.custAdminRows = rows;
+    fillCustOutletFilter();
+    try { const saved = localStorage.getItem('emining_cust_sort'); if (saved) document.getElementById('cust-sort').value = saved; } catch (_) {}
     renderCustAdmin();
   } catch (e) {
     body.innerHTML = '<tr><td colspan="6" style="color:#b00">Cannot load customers: ' + retailEsc(e.message) + ' <button class="btn-sm btn-info" onclick="loadCustAdmin()">Retry</button></td></tr>';
@@ -561,15 +581,30 @@ function renderCustAdmin() {
   const words = (document.getElementById('cust-search').value || '').toLowerCase().split(/\s+/).filter(Boolean);
   const owingOnly = document.getElementById('cust-debt-only').checked;
   const all = window.custAdminRows || [];
+  const outletPick = (document.getElementById('cust-outlet') || {}).value || '';
+  const sortBy = (document.getElementById('cust-sort') || {}).value || 'outlet';
+  const cmp = (a, b) => String(a || '').localeCompare(String(b || ''), undefined, {sensitivity: 'base', numeric: true});
   const rows = all.filter(c => (!owingOnly || Number(c.balance || 0) > 0) &&
-    words.every(w => (c.name + ' ' + (c.phone || '') + ' ' + (c.outlet_name || '')).toLowerCase().includes(w)));
+    (!outletPick || String(c.outlet_id == null ? 'none' : c.outlet_id) === outletPick) &&
+    words.every(w => (c.name + ' ' + (c.phone || '') + ' ' + (c.outlet_name || '')).toLowerCase().includes(w)))
+    .sort((a, b) => sortBy === 'debt' ? (Number(b.balance || 0) - Number(a.balance || 0)) || cmp(a.name, b.name)
+                  : sortBy === 'name' ? cmp(a.name, b.name)
+                  : (a.outlet_id == null) - (b.outlet_id == null) || cmp(a.outlet_name, b.outlet_name) || cmp(a.name, b.name));
   const owed = all.reduce((t, c) => t + Math.max(0, Number(c.balance || 0)), 0);
   document.getElementById('cust-debt-total').textContent = 'Total owed by customers: KSh ' + owed.toLocaleString('en-KE', {minimumFractionDigits: 2}) +
     ' (' + all.filter(c => Number(c.balance || 0) > 0).length + ' customers)';
   const inp = 'style="width:100%;padding:6px"';
   const isAdmin = window.currentRole === 'admin';
-  body.innerHTML = rows.map(c =>
-    `<tr><td><input id="cn-${c.id}" value="${retailEsc(c.name)}" ${inp}></td>
+  let lastOutlet = null;
+  body.innerHTML = rows.map(c => {
+    let head = '';
+    if (sortBy === 'outlet' && c.outlet_name !== lastOutlet) {
+      lastOutlet = c.outlet_name;
+      const grp = rows.filter(x => x.outlet_name === lastOutlet);
+      const grpOwed = grp.reduce((t, x) => t + Math.max(0, Number(x.balance || 0)), 0);
+      head = `<tr class="cust-group"><td colspan="6"><b>${retailEsc(lastOutlet)}</b> · ${grp.length} customer${grp.length === 1 ? '' : 's'}${grpOwed > 0 ? ' · owed KSh ' + grpOwed.toLocaleString('en-KE', {minimumFractionDigits: 2}) : ''}</td></tr>`;
+    }
+    return head + `<tr><td><input id="cn-${c.id}" value="${retailEsc(c.name)}" ${inp}></td>
        <td>${retailEsc(c.outlet_name)}</td>
        <td><input id="cp-${c.id}" value="${retailEsc(c.phone || '')}" ${inp}></td>
        <td style="${Number(c.balance) > 0 ? 'color:#b00;font-weight:700' : ''}">${Number(c.balance || 0).toFixed(2)}
@@ -578,8 +613,20 @@ function renderCustAdmin() {
        <td><input type="number" min="0" step="0.01" id="cl-${c.id}" value="${Number(c.credit_limit || 0)}" style="width:120px;padding:6px" ${isAdmin ? '' : 'disabled'}></td>
        <td style="white-space:nowrap"><button class="btn-sm btn-primary" onclick="saveCustomer(${c.id})">Save</button>
          ${isAdmin ? `<button class="btn-sm btn-info" onclick="startMergeCustomer(${c.id})">Merge</button>
-         <button class="btn-sm btn-danger" onclick="deleteCustomer(${c.id})">Delete</button>` : ''}</td></tr>`
-  ).join('') || '<tr><td colspan="6">No customers match.</td></tr>';
+         <button class="btn-sm btn-danger" onclick="deleteCustomer(${c.id})">Delete</button>` : ''}</td></tr>`;
+  }).join('') || '<tr><td colspan="6">No customers match.</td></tr>';
+}
+function setCustSort(v) {
+  try { localStorage.setItem('emining_cust_sort', v); } catch (_) {}
+  renderCustAdmin();
+}
+function fillCustOutletFilter() {
+  const sel = document.getElementById('cust-outlet'); if (!sel) return;
+  const keep = sel.value, seen = new Map();
+  (window.custAdminRows || []).forEach(c => seen.set(c.outlet_id == null ? 'none' : String(c.outlet_id), c.outlet_name || 'Unassigned'));
+  const opts = [...seen.entries()].sort((a, b) => String(a[1]).localeCompare(String(b[1]), undefined, {sensitivity: 'base'}));
+  sel.innerHTML = '<option value="">All outlets</option>' + opts.map(([id, name]) => `<option value="${retailEsc(id)}">${retailEsc(name)}</option>`).join('');
+  if (keep && seen.has(keep)) sel.value = keep;
 }
 async function showCustDebt(id) {
   const r = await fetch('/api/customers/' + id + '/debt', {credentials: 'same-origin'});

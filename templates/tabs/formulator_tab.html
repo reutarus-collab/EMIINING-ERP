@@ -2,9 +2,14 @@
 <style>
   #matrix-tab .lab-bar { display:flex; flex-wrap:wrap; gap:10px; align-items:end; }
   #matrix-tab .lab-bar label { display:block; font-size:.8rem; color:#555; margin-bottom:2px; }
-  #matrix-tab .lab-modes { display:flex; gap:6px; margin:12px 0 6px; flex-wrap:wrap; }
-  #matrix-tab .lab-modes button { padding:8px 14px; border:1px solid #0a58ca; background:#fff; color:#0a58ca; border-radius:6px; cursor:pointer; font-weight:600; }
-  #matrix-tab .lab-modes button.on { background:#0a58ca; color:#fff; }
+  #matrix-tab .lab-modes, #matrix-tab .lab-species { display:flex; gap:0; margin:10px 0 6px; }
+  #matrix-tab .lab-modes button, #matrix-tab .lab-species button { flex:1 1 0; padding:9px 6px; border:1px solid #0a58ca; background:#fff; color:#0a58ca; cursor:pointer; font-weight:600; border-radius:0; margin-left:-1px; }
+  #matrix-tab .lab-modes button:first-child, #matrix-tab .lab-species button:first-child { border-radius:6px 0 0 6px; margin-left:0; }
+  #matrix-tab .lab-modes button:last-child, #matrix-tab .lab-species button:last-child { border-radius:0 6px 6px 0; }
+  #matrix-tab .lab-modes button.on, #matrix-tab .lab-species button.on { background:#0a58ca; color:#fff; }
+  #matrix-tab .lab-quick { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
+  #matrix-tab details.lab-ind { margin-top:10px; } #matrix-tab details.lab-ind summary { cursor:pointer; font-weight:600; color:#0a58ca; padding:6px 0; }
+  #matrix-tab .lab-p-ind { font-size:.88rem; margin:6px 0; padding:8px 10px; background:#f6f8fa; border-radius:6px; }
   #matrix-tab table.lab { width:100%; border-collapse:collapse; font-size:.9rem; }
   #matrix-tab table.lab th, #matrix-tab table.lab td { padding:5px 6px; border-bottom:1px solid #eceff3; text-align:left; vertical-align:middle; }
   #matrix-tab table.lab th { background:#f6f8fa; font-size:.8rem; }
@@ -28,6 +33,12 @@
 
   <div class="card">
     <h3 style="margin-top:0">Ration Formulation Lab</h3>
+    <div class="lab-species" id="lab-species">
+      <button id="lab-sp-poultry" onclick="labSetSpecies('poultry')">Poultry</button>
+      <button id="lab-sp-pig" onclick="labSetSpecies('pig')">Pig</button>
+      <button id="lab-sp-dairy" onclick="labSetSpecies('dairy')">Dairy</button>
+      <button id="lab-sp-all" onclick="labSetSpecies('all')">All</button>
+    </div>
     <div class="lab-bar">
       <div><label>Requirement profile</label><select id="lab-profile" onchange="labPickProfile()" style="min-width:230px;padding:6px"></select></div>
       <div><label>&nbsp;</label>
@@ -37,16 +48,20 @@
         <button class="btn-sm btn-info" onclick="labShowData()">Ingredient data</button>
         <button class="btn-sm btn-info" onclick="labLoadAudit()">Ingredient audit</button>
         <button class="btn-sm btn-info" onclick="labLoadPresets()">Requirement generator</button>
+        <button class="btn-sm btn-info" onclick="labLoadStandard()">Load standard profiles</button>
+        <button class="btn-sm btn-info" onclick="labKeepPrices()">Keep prices as replacement prices</button>
       </div>
       <div><label>Batch (kg)</label><input type="number" id="lab-batch" value="1000" min="1" step="1" style="width:90px;padding:6px" onchange="labRender()"></div>
       <div><label>Weigh to (kg)</label>
         <select id="lab-precision" style="padding:6px"><option>0.01</option><option selected>0.1</option><option>0.5</option><option>1</option><option>5</option></select></div>
+      <div><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="lab-limit-stock" style="width:auto"> Only use stock on hand</label></div>
     </div>
     <div class="lab-small" id="lab-profile-note" style="margin-top:6px"></div>
+    <div class="lab-small" id="lab-species-note" style="color:#9a6700"></div>
     <div class="lab-modes">
-      <button id="lab-mode-manual" onclick="labSetMode('manual')">1. Manual formulation</button>
-      <button id="lab-mode-optimize" onclick="labSetMode('optimize')">2. Least-cost optimisation</button>
-      <button id="lab-mode-verify" onclick="labSetMode('verify')">3. Verify formula</button>
+      <button id="lab-mode-manual" onclick="labSetMode('manual')">Manual</button>
+      <button id="lab-mode-optimize" onclick="labSetMode('optimize')">Least cost</button>
+      <button id="lab-mode-verify" onclick="labSetMode('verify')">Verify</button>
     </div>
     <div class="lab-small" id="lab-hint"></div>
     <div style="margin-top:12px"><h4>Profile ingredient caps</h4><p class="lab-small">Profile caps combine with item master maximum inclusion. Every cap needs a source; no limits are prefilled.</p>
@@ -55,7 +70,7 @@
   </div>
 
   <div class="card lab-panel" id="lab-audit-panel"><h4>Ingredient data audit (read only)</h4><div class="lab-wrap"><table class="lab" id="lab-audit-table"></table></div></div>
-  <div class="card lab-panel" id="lab-preset-panel"><h4>Poultry requirement presets</h4>
+  <div class="card lab-panel" id="lab-preset-panel"><h4>Poultry / pig requirement presets (SID Lys : ME)</h4>
     <p class="lab-small">Presets are owner-entered, sourced data. This system ships no targets. Generated profiles remain editable and are never released automatically.</p>
     <div class="lab-bar"><label>Saved preset<select id="lab-preset-select" onchange="labPresetPick()"><option value="">New preset</option></select></label>
       <label>Name<input id="lab-preset-name"></label><label>Genotype / strain<input id="lab-preset-genotype"></label><label>Stage<input id="lab-preset-stage"></label>
@@ -65,7 +80,8 @@
     <label>Ideal amino-acid profile ratios (% SID Lys; JSON codes as keys)</label><textarea id="lab-preset-aa" class="lab-paste" placeholder="Enter source-supported SID codes and ratios as JSON"></textarea>
     <button class="btn-sm btn-primary" onclick="labSavePreset()">Save preset</button>
     <hr><label>Preset<select id="lab-generate-preset"></select></label><label>Target ME (Mcal/kg)<input id="lab-generate-me" type="number" step="any"></label>
-    <label>Age (days)<input id="lab-generate-age" type="number"></label><label>New profile name<input id="lab-generate-name"></label>
+    <label>Age (days)<input id="lab-generate-age" type="number"></label><label>For<select id="lab-generate-species"><option value="poultry">Poultry</option><option value="pig">Pig</option></select></label>
+    <label>New profile name<input id="lab-generate-name"></label>
     <button class="btn-sm btn-success" onclick="labGenerateProfile()">Generate editable profile</button><span id="lab-preset-message" class="lab-small"></span>
   </div>
 
@@ -100,7 +116,11 @@
 
     <div class="card">
       <h4 style="margin-top:0">Nutrients <span class="lab-small">(edit Min / Max here, then Save profile to keep them)</span></h4>
-      <div class="lab-wrap"><table class="lab" id="lab-con-table"></table></div>
+      <div class="lab-quick" id="lab-quick"></div>
+      <div class="lab-wrap"><table class="lab lab-con" id="lab-con-table"></table></div>
+      <details class="lab-ind" id="lab-ind-wrap" style="display:none"><summary id="lab-ind-summary">Indicators (no limit set)</summary>
+        <div class="lab-wrap"><table class="lab lab-con" id="lab-ind-table"></table></div></details>
+      <div class="lab-p-ind" id="lab-p-ind" style="display:none"></div>
       <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
         <select id="lab-add-nut" style="padding:6px"></select>
         <button class="btn-sm btn-primary" onclick="labAddLine()">+ Add limit</button>

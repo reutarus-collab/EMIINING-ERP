@@ -52,6 +52,7 @@
     <button type="button" class="btn-sm btn-info" onclick="previewFormulaImport()">Import from Excel</button>
   </div>
   <div id="formula-import-panel" style="display:none; background:#f8f9fa; padding:15px; border-radius:6px; margin:10px 0;"></div>
+  <div id="formula-view-tabs" style="margin:6px 0"></div>
   <div style="overflow-x:auto"><table class="data-table">
     <thead><tr><th>Formula</th><th>Items</th><th>Total %</th><th>Cost / kg (KSh)</th><th></th></tr></thead>
     <tbody id="formula-list"><tr><td colspan="5">No saved formulas yet.</td></tr></tbody>
@@ -75,7 +76,7 @@
     <div class="form-group"><label>Formula name:</label><input type="text" id="formula-name" maxlength="100" /></div>
     <div class="form-group"><label>Notes (optional):</label><input type="text" id="formula-notes" maxlength="300" /></div>
     <div style="overflow-x:auto"><table class="data-table">
-      <thead><tr><th>Ingredient</th><th>%</th><th>Cost / kg</th><th>Cost in 1 kg of feed</th><th></th></tr></thead>
+      <thead><tr><th>Ingredient</th><th>%</th><th>Cost / kg (blank = live cost)</th><th>Cost in 1 kg of feed</th><th></th></tr></thead>
       <tbody id="formula-rows"></tbody>
     </table></div>
     <button type="button" class="btn-sm btn-info" onclick="addFormulaRow()">+ Add ingredient</button>

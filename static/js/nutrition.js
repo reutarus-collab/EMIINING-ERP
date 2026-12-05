@@ -5,6 +5,38 @@ const LAB = {
   timer: null, savedName: '', savedOk: false, saved: [], seq: 0,
 };
 const $l = id => document.getElementById(id);
+const LAB_SPECIES_KEY = 'lab-species';
+function labSpeciesLoad() { try { return localStorage.getItem(LAB_SPECIES_KEY) || 'poultry'; } catch (e) { return 'poultry'; } }
+LAB.species = labSpeciesLoad();
+/* a profile belongs to a species view: poultry and pig profiles keep their own tag, 'other' profiles show everywhere */
+function labProfileMatches(p) {
+  const sp = LAB.species; if (sp === 'all') return true;
+  const t = String(p.species || 'other').toLowerCase();
+  if (t === 'other' || t === '') return true;
+  if (sp === 'dairy') return t === 'ruminant' || t === 'dairy';
+  return t === sp;
+}
+function labSetSpecies(sp) {
+  LAB.species = sp; try { localStorage.setItem(LAB_SPECIES_KEY, sp); } catch (e) { /* private mode: just don't remember */ }
+  ['poultry', 'pig', 'dairy', 'all'].forEach(k => { const b = $l('lab-sp-' + k); if (b) b.classList.toggle('on', k === sp); });
+  labFillSelects(); labRenderQuick();
+  labFollowSpecies();
+}
+/* switching species moves to the first profile of that species, so you are never left on a profile from the other view */
+async function labFollowSpecies() {
+  const note = $l('lab-species-note');
+  if (note) note.textContent = '';
+  if (!LAB.ready || !LAB.profileId) return;
+  const cur = LAB.profiles.find(p => String(p.id) === String(LAB.profileId));
+  if (!cur || labProfileMatches(cur)) return;
+  const next = LAB.profiles.find(labProfileMatches);
+  if (LAB.dirty) {                    // never block a tap with a dialog: keep the edits, say so, and let the person pick
+    if (note) note.textContent = 'You have unsaved limits on "' + cur.name + '". Save them, then pick a ' + LAB.species + ' profile from the list.';
+    return;
+  }
+  await labLoadProfile(next ? next.id : '');
+  labFillSelects(); labRenderAll();
+}
 const labEsc = s => String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const labFmt = (v, d = 3) => (v === null || v === undefined || !isFinite(v)) ? '-' : Number(v).toFixed(d);
 const labNum = v => { if (v === '' || v === null || v === undefined) return null; const n = Number(v); return isFinite(n) ? n : null; };
@@ -30,11 +62,12 @@ async function labInit() {
   LAB.profiles = r.d.profiles; LAB.ings = r.d.ingredients; LAB.ing = {};
   LAB.ings.forEach(i => { LAB.ing[i.id] = i; });
   LAB.rows.forEach(rw => { if (LAB.ing[rw.id]) { rw.price = LAB.ing[rw.id].price; rw.name = LAB.ing[rw.id].name; } });
-  labFillSelects();
+  labSetSpecies(LAB.species);
   if (!LAB.ready) {
     LAB.ready = true;
     const first = LAB.profiles[0];
-    if (first) { $l('lab-profile').value = first.id; await labLoadProfile(first.id); }
+    const firstShown = LAB.profiles.find(labProfileMatches) || LAB.profiles[0];
+    if (firstShown) { await labLoadProfile(firstShown.id); labFillSelects(); }
     labSetMode('manual');
     labLoadSavedList();
   } else {
@@ -43,11 +76,20 @@ async function labInit() {
   }
 }
 
+const LAB_GROUPS = { basic: 'Basic', energy: 'Energy', protein: 'Protein', fibre: 'Fibre', mineral: 'Minerals', trace: 'Trace minerals', amino: 'Amino acids', vitamin: 'Vitamins' };
+function labNutOptions() {
+  const groups = {};
+  LAB.nutrients.forEach(n => { (groups[n.group || 'other'] = groups[n.group || 'other'] || []).push(n); });
+  return '<option value="">Pick a nutrient...</option>' + Object.keys(groups).map(g =>
+    `<optgroup label="${labEsc(LAB_GROUPS[g] || g)}">` + groups[g].map(n => `<option value="${labEsc(n.code)}">${labEsc(n.name)} (${labEsc(n.unit)})</option>`).join('') + '</optgroup>').join('');
+}
 function labFillSelects() {
   const ps = $l('lab-profile');
-  ps.innerHTML = '<option value="">(no profile - scratch pad)</option>' + LAB.profiles.map(p => `<option value="${p.id}">${labEsc(p.name)}${p.species && p.species !== 'other' ? ' - ' + labEsc(p.species) : ''}</option>`).join('');
-  ps.value = LAB.profileId;
-  const nutOpts = LAB.nutrients.map(n => `<option value="${labEsc(n.code)}">${labEsc(n.name)} (${labEsc(n.unit)})</option>`).join('');
+  const shown = LAB.profiles.filter(labProfileMatches);
+  if (LAB.profileId && !shown.some(p => String(p.id) === String(LAB.profileId))) { const cur = LAB.profiles.find(p => String(p.id) === String(LAB.profileId)); if (cur) shown.unshift(cur); }
+  ps.innerHTML = '<option value="">(no profile - scratch pad)</option>' + shown.map(p => `<option value="${p.id}">${labEsc(p.name)}${p.species && p.species !== 'other' ? ' - ' + labEsc(p.species) : ''}</option>`).join('');
+  ps.value = String(LAB.profileId || '');
+  const nutOpts = labNutOptions();
   $l('lab-add-nut').innerHTML = nutOpts;
   $l('lab-ratio-a').innerHTML = nutOpts; $l('lab-ratio-b').innerHTML = nutOpts;
   const names = {}; const dl = [];
@@ -70,6 +112,7 @@ async function labLoadProfile(id) {
   LAB.profileMeta = r.d;
   LAB.profileMeta.bounds = r.d.bounds || [];
   LAB.lines = r.d.lines.map(l => Object.assign({}, l));
+  const sel = $l('lab-profile'); if (sel) sel.value = String(LAB.profileId);
   labProfileNote();
 }
 
@@ -200,20 +243,36 @@ function labClear() { LAB.rows.forEach(r => { r.pct = ''; r.weigh = undefined; }
 function labPayloadLines() {
   return LAB.lines.map(l => ({ code: l.code, per: l.per, scale: l.scale, min: l.min, max: l.max, tolerance: l.tolerance || 0, required: l.required !== false, enabled: l.enabled !== false }));
 }
+function labConRow(l, i) {
+  return `<tr id="lab-row-${i}">
+    <td data-label="On"><input type="checkbox" ${l.enabled !== false ? 'checked' : ''} onchange="labLineEdit(${i},'enabled',this.checked)"></td>
+    <td data-label="Nutrient">${labEsc(labLineLabel(l))}</td>
+    <td data-label="Min"><input class="lab-n" type="number" step="any" min="0" value="${l.min === null || l.min === undefined ? '' : l.min}" oninput="labLineEdit(${i},'min',this.value)"></td>
+    <td id="lab-act-${i}" data-label="Actual" style="text-align:right"></td>
+    <td data-label="Required"><input type="checkbox" ${l.required !== false ? 'checked' : ''} title="Unticked = advisory only (shown, never blocks)" onchange="labLineEdit(${i},'required',this.checked)"></td>
+    <td data-label="Max"><input class="lab-n" type="number" step="any" min="0" value="${l.max === null || l.max === undefined ? '' : l.max}" oninput="labLineEdit(${i},'max',this.value)"></td>
+    <td data-label="Unit">${labEsc(labLineUnit(l))}</td><td id="lab-st-${i}" data-label="Status"></td><td id="lab-note-${i}" class="lab-small" data-label="Costs you"></td>
+    <td class="m-nolabel"><button class="btn-sm btn-danger" title="Remove this line" onclick="labRemoveLine(${i})">x</button></td></tr>`;
+}
 function labRenderConstraints() {
-  const t = $l('lab-con-table');
-  if (!LAB.lines.length) { t.innerHTML = '<tr><td class="lab-small">No limits yet. Pick a profile, import limits from Excel, or add one below.</td></tr>'; return; }
-  const head = '<tr><th>On</th><th>Required</th><th>Nutrient</th><th>Min</th><th>Actual</th><th>Max</th><th>Unit</th><th>Status</th><th>Costs you</th><th></th></tr>';
-  t.innerHTML = head + LAB.lines.map((l, i) => `<tr>
-    <td><input type="checkbox" ${l.enabled !== false ? 'checked' : ''} onchange="labLineEdit(${i},'enabled',this.checked)"></td>
-    <td><input type="checkbox" ${l.required !== false ? 'checked' : ''} title="Unticked = advisory only (shown, never blocks)" onchange="labLineEdit(${i},'required',this.checked)"></td>
-    <td>${labEsc(labLineLabel(l))}</td>
-    <td><input class="lab-n" type="number" step="any" min="0" value="${l.min === null || l.min === undefined ? '' : l.min}" oninput="labLineEdit(${i},'min',this.value)"></td>
-    <td id="lab-act-${i}" style="text-align:right"></td>
-    <td><input class="lab-n" type="number" step="any" min="0" value="${l.max === null || l.max === undefined ? '' : l.max}" oninput="labLineEdit(${i},'max',this.value)"></td>
-    <td>${labEsc(labLineUnit(l))}</td><td id="lab-st-${i}"></td><td id="lab-note-${i}" class="lab-small"></td>
-    <td><button class="btn-sm btn-danger" onclick="labRemoveLine(${i})">x</button></td></tr>`).join('');
-  labFillConstraintResults();
+  const t = $l('lab-con-table'), ind = $l('lab-ind-table'), wrap = $l('lab-ind-wrap');
+  if (!LAB.lines.length) { t.innerHTML = '<tr><td class="lab-small">No limits yet. Pick a profile, import limits from Excel, or add one below.</td></tr>'; wrap.style.display = 'none'; ind.innerHTML = ''; return; }
+  const head = '<tr><th>On</th><th>Nutrient</th><th>Min</th><th>Actual</th><th>Required</th><th>Max</th><th>Unit</th><th>Status</th><th>Costs you</th><th></th></tr>';
+  const limited = [], info = [];
+  LAB.lines.forEach((l, i) => ((l.min !== null && l.min !== undefined) || (l.max !== null && l.max !== undefined) ? limited : info).push([l, i]));
+  t.innerHTML = limited.length ? head + limited.map(([l, i]) => labConRow(l, i)).join('') : '<tr><td class="lab-small">No limits set yet. Type a Min or Max on a line below.</td></tr>';
+  wrap.style.display = info.length ? 'block' : 'none';
+  $l('lab-ind-summary').textContent = `Indicators - shown, not enforced (${info.length})`;
+  ind.innerHTML = info.length ? head + info.map(([l, i]) => labConRow(l, i)).join('') : '';
+  labFillConstraintResults(); labRenderPIndicators();
+}
+function labRenderPIndicators() {
+  const el = $l('lab-p-ind'); const d = LAB.res && !LAB.res.stale && LAB.res.d ? LAB.res.d : null; const ind = d && d.indicators;
+  if (!ind || (ind.TP === null && ind.AVP === null)) { el.style.display = 'none'; return; }
+  const f = v => (v === null || v === undefined) ? 'no data' : labFmt(v, 3) + ' %';
+  el.style.display = 'block';
+  el.innerHTML = `<b>Phosphorus indicators</b> (not enforced): total P ${f(ind.TP)} &middot; available P ${f(ind.AVP)} &middot; phytate-bound P ${f(ind.PHYTATE_P)}` +
+    (ind.PHYTATE_P !== null && ind.PHYTATE_P !== undefined ? ' - the gap a phytase can work on.' : '');
 }
 function labLineEdit(i, key, v) {
   if (key === 'min' || key === 'max') {
@@ -221,8 +280,8 @@ function labLineEdit(i, key, v) {
     const ln = LAB.lines[i];
     if (v !== null && ln.min === null && ln.max === null) {                    // first limit typed: it must actually be enforced
       ln.required = true; ln.enabled = true;
-      const row = $l('lab-con-table').rows[i + 1];
-      if (row) { row.cells[0].firstChild.checked = true; row.cells[1].firstChild.checked = true; }
+      const row = $l('lab-row-' + i);
+      if (row) { const cb = row.querySelectorAll('input[type=checkbox]'); if (cb[0]) cb[0].checked = true; if (cb[1]) cb[1].checked = true; }
     }
   }
   LAB.lines[i][key] = v; LAB.dirty = true; LAB.res = LAB.res && LAB.res.kind === 'optimize' ? Object.assign({}, LAB.res, { stale: true }) : LAB.res;
@@ -230,12 +289,13 @@ function labLineEdit(i, key, v) {
 }
 function labRemoveLine(i) { LAB.lines.splice(i, 1); LAB.dirty = true; labRenderConstraints(); labProfileNote(); labVerifySoon(); }
 function labAddLine() {
-  const code = $l('lab-add-nut').value; const n = LAB.nut[code]; if (!n) return;
+  const code = $l('lab-add-nut').value; const n = LAB.nut[code]; if (!n) { alert('Pick a nutrient first.'); return; }
   LAB.lines.push({ code, per: n.per, scale: n.scale, min: null, max: null, tolerance: 0, required: true, enabled: true });
   LAB.dirty = true; labRenderConstraints(); labProfileNote();
 }
 function labAddRatio() {
   const a = $l('lab-ratio-a').value, b = $l('lab-ratio-b').value;
+  if (!a || !b) { alert('Pick both nutrients for the ratio.'); return; }
   if (a === b) { alert('Pick two different nutrients.'); return; }
   const top = LAB.nut[a], bottom = LAB.nut[b];
   const scale = String(a).startsWith('SID_') && top?.unit === '%' && bottom?.unit === 'Mcal/kg' ? 10
@@ -243,6 +303,23 @@ function labAddRatio() {
   LAB.lines.push({ code: a, per: b, scale, min: null, max: null, tolerance: 0, required: true, enabled: true });
   LAB.dirty = true; labRenderConstraints(); labProfileNote();
 }
+function labAddQuick(code, per, scale, label) {
+  if (!LAB.nut[code] || (per !== 'asfed' && per !== 'dm' && !LAB.nut[per])) { alert(label + ': a nutrient it needs is not set up in this system.'); return; }
+  if (LAB.lines.some(l => l.code === code && l.per === per)) { $l('lab-sid-note').textContent = label + ' is already in this profile.'; return; }
+  LAB.lines.push({ code, per, scale, min: null, max: null, tolerance: 0, required: true, enabled: true });
+  LAB.dirty = true; labRenderConstraints(); labProfileNote();
+  $l('lab-sid-note').textContent = label + ' added under Indicators. Type its Min or Max to start enforcing it, then Save profile.';
+}
+function labRenderQuick() {
+  const el = $l('lab-quick'); if (!el) return;
+  const mono = [['SID Lys : ME', 'SID_LYS', 'ME', 10], ['Ca : avP', 'CA', 'AVP', 1], ['Total P (indicator)', 'TP', 'asfed', 1], ['Avail. P', 'AVP', 'asfed', 1]];
+  const dairy = [['NEL (per kg DM)', 'NEL', 'dm', 1], ['RDP : CP', 'RDP', 'CP', 100], ['RUP : CP', 'RUP', 'CP', 100], ['NDF (DM)', 'NDF', 'dm', 1], ['ADF (DM)', 'ADF', 'dm', 1],
+    ['Ca (DM)', 'CA', 'dm', 1], ['Avail. P (DM)', 'AVP', 'dm', 1], ['Ca : avP', 'CA', 'AVP', 1]];
+  const set = LAB.species === 'dairy' ? dairy : (LAB.species === 'all' ? mono.concat(dairy) : mono);
+  el.innerHTML = set.map((q, k) => `<button type="button" class="btn-sm btn-info" onclick="labQuick(${k})">+ ${labEsc(q[0])}</button>`).join('');
+  LAB.quickSet = set;
+}
+function labQuick(k) { const q = LAB.quickSet[k]; if (q) labAddQuick(q[1], q[2], q[3], q[0]); }
 const LAB_SID = ['SID_LYS', 'SID_MET', 'SID_MC', 'SID_THR', 'SID_TRP', 'SID_ARG', 'SID_ILE', 'SID_VAL', 'SID_LEU', 'SID_HIS', 'SID_PHE', 'SID_GLY', 'SID_SER', 'SID_GLYSER', 'SID_CYS', 'SID_TYR', 'SID_TAAA'];
 function labAddSidSet() {
   const have = new Set(LAB.lines.map(l => l.code + '|' + l.per));
@@ -287,17 +364,17 @@ function labVerifySoon(delay) {
   clearTimeout(LAB.timer);
   LAB.timer = setTimeout(() => labVerify(true), delay === undefined ? 450 : delay);
 }
-function labRecipe() { return LAB.rows.filter(r => labNum(r.pct) > 0).map(r => ({ ingredient_id: r.id, pct: Number(r.pct) })); }
+function labRecipe() { return LAB.rows.filter(r => labNum(r.pct) > 0).map(r => ({ ingredient_id: r.id, pct: Number(r.pct), manual_cost: labNum(r.ov) > 0 ? labNum(r.ov) : null })); }
 
 async function labVerify(live) {
   const recipe = labRecipe();
-  if (!recipe.length) { LAB.res = null; labRenderResult(); labFillConstraintResults(); return; }
+  if (!recipe.length) { LAB.res = null; labRenderResult(); labFillConstraintResults(); labRenderPIndicators(); return; }
   const seq = ++LAB.seq;
   const r = await labPost('/api/nutrition/verify', { recipe, lines: labPayloadLines(), profile_id: LAB.profileId || null });
   if (seq !== LAB.seq) return;                       // a newer request is already on its way
   if (!r.ok) { LAB.res = { kind: 'error', d: r.d }; labRenderResult(); return; }
   LAB.res = { kind: 'verify', d: r.d, live };
-  labRenderResult(); labFillConstraintResults();
+  labRenderResult(); labFillConstraintResults(); labRenderPIndicators();
 }
 
 async function labOptimize(excludeMissing) {
@@ -310,7 +387,7 @@ async function labOptimize(excludeMissing) {
   });
   $l('lab-messages').innerHTML = '<span class="lab-small">Optimising...</span>';
   const r = await labPost('/api/nutrition/optimize', { ingredient_ids: use.map(x => x.id), lines: labPayloadLines(), bounds, prices, profile_id: LAB.profileId || null,
-    batch_kg: labNum($l('lab-batch').value) || 1000, precision_kg: labNum($l('lab-precision').value) || 0.1, exclude_missing: !!excludeMissing });
+    batch_kg: labNum($l('lab-batch').value) || 1000, precision_kg: labNum($l('lab-precision').value) || 0.1, exclude_missing: !!excludeMissing, limit_to_stock: !!($l('lab-limit-stock') && $l('lab-limit-stock').checked) });
   if (!r.ok) { LAB.res = { kind: 'error', d: r.d }; labRenderResult(); return; }
   LAB.res = { kind: 'optimize', d: r.d, bounds };
   if (r.d.status === 'optimal') {
@@ -318,7 +395,8 @@ async function labOptimize(excludeMissing) {
     r.d.recipe.forEach(it => { const row = LAB.rows.find(x => x.id === it.ingredient_id); if (row) { row.pct = it.pct; row.weigh = it.rounded_kg; } });
     labRenderRows();
   }
-  labRenderResult(); labFillConstraintResults();
+  labRenderResult(); labFillConstraintResults(); labRenderPIndicators();
+  const box = $l('lab-messages'); if (box && box.scrollIntoView) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 function labUseResult() {
   if (!LAB.res || LAB.res.kind !== 'optimize' || LAB.res.d.status !== 'optimal') { alert('Run the optimiser first.'); return; }
@@ -410,7 +488,7 @@ async function labLoadSavedList() {
 function labLoadSaved() {
   const f = LAB.saved.find(x => String(x.id) === String($l('lab-load-saved').value));
   if (!f) { alert('Choose a saved formula first.'); return; }
-  LAB.rows = []; f.lines.forEach(l => { labAddIngredient(l.ingredient_id); const row = LAB.rows.find(r => r.id === Number(l.ingredient_id)); if (row) row.pct = l.pct; });
+  LAB.rows = []; f.lines.forEach(l => { labAddIngredient(l.ingredient_id); const row = LAB.rows.find(r => r.id === Number(l.ingredient_id)); if (row) { row.pct = l.pct; row.ov = l.is_manual ? String(l.manual_cost) : ''; } });
   if (LAB.mode === 'optimize') labSetMode('verify');
   $l('lab-formula-name').value = f.name; LAB.res = null;
   labRenderAll(); labVerifySoon(0);
@@ -453,11 +531,24 @@ async function labSavePreset() {
   const r = await labPost('/api/nutrition/presets', body); $l('lab-preset-message').textContent = r.ok ? 'Preset saved.' : (r.d.message || 'Could not save.');
   if (r.ok) { $l('lab-preset-panel').style.display = 'none'; await labLoadPresets(); $l('lab-preset-select').value = r.d.id; labPresetPick(); }
 }
+async function labLoadStandard() {
+  if (!confirm('Add the standard breeder / NRC profiles (Cobb 500, Hy-Line W-36, pigs, dairy)? Existing profiles are never changed.')) return;
+  const r = await labPost('/api/nutrition/profiles/load-standard', {});
+  const msg = r.ok ? `Added ${r.d.created} profile(s); ${r.d.skipped} already existed. Review each one before relying on it.` : (r.d.message || 'Could not load the profiles.');
+  const el = $l('lab-species-note'); if (el) el.textContent = msg;
+  if (r.ok) { await labInit(); }
+}
+async function labKeepPrices() {
+  const prices = {}; LAB.rows.filter(r => r.use && labNum(r.ov) > 0).forEach(r => { prices[r.id] = labNum(r.ov); });
+  if (!Object.keys(prices).length) { alert('Type a price in the PRICE/KG box of at least one ingredient first.'); return; }
+  const r = await labPost('/api/nutrition/replacement-prices', { prices });
+  alert(r.ok ? `Saved ${r.d.saved} replacement price(s). Optimise now uses them instead of stock cost.` : (r.d.message || 'Could not save.'));
+}
 async function labGenerateProfile() {
   const r = await labPost('/api/nutrition/profiles/generate', { preset_id:$l('lab-generate-preset').value,
-    target_me_mcal:$l('lab-generate-me').value, age_days:$l('lab-generate-age').value, name:$l('lab-generate-name').value });
+    target_me_mcal:$l('lab-generate-me').value, age_days:$l('lab-generate-age').value, name:$l('lab-generate-name').value, species:$l('lab-generate-species').value });
   if (!r.ok) { $l('lab-preset-message').textContent = r.d.message || 'Could not generate profile.'; return; }
-  $l('lab-preset-message').textContent = `Created editable profile. SID Lys minimum: ${labFmt(r.d.sid_lys_pct,4)}%. Not released.`;
+  $l('lab-preset-message').textContent = `Created editable profile. SID Lys is enforced as a g/Mcal ratio (equals ${labFmt(r.d.sid_lys_pct,4)}% at the target ME). Not released.`;
   await labInit(); $l('lab-profile').value = r.d.id; await labLoadProfile(r.d.id); labRenderAll();
 }
 function labShowData() {

@@ -124,3 +124,37 @@
     flex:1 1 0;min-width:84px;min-height:44px;padding:4px 8px!important;gap:0}
   .search-results-box.is-product-grid:not(.is-product-list) .product-pack-options>.btn-sm{flex:1 1 100%}
 }
+
+/* ---- Polish pass: header, logout, catalogue height, sidebar, cart overflow ---- */
+/* The default h2 margin made the header ~74px on phones while the sticky tab bars below assume 54px (PC: 64px),
+   so the Products/Cart/Payment tabs slid under the header. Zero the margin and let each breakpoint's own height rule apply. */
+header{box-sizing:border-box}
+header h2{margin:0;line-height:1.1}
+header nav{display:flex;align-items:center;gap:10px}
+.header-logout{background:transparent;color:#fff;border:1px solid rgba(255,255,255,.55);border-radius:999px;padding:6px 14px;font-weight:700;font-size:.85rem;cursor:pointer;min-height:36px}
+.header-logout:hover,.header-logout:focus-visible{background:rgba(255,255,255,.14);outline:0}
+@media (max-width:700px){.header-logout{display:none}}   /* phones: Log out lives in the More sheet */
+.sidebar-logout{display:flex;align-items:center;gap:8px;width:100%;min-height:42px;margin-top:8px;padding:8px 12px;border:1px solid #f0c8c8;border-radius:9px;background:#fff;color:#b42318;font-weight:700;font-size:.9rem;cursor:pointer;text-align:left}
+.sidebar-logout:hover,.sidebar-logout:focus-visible{background:#fef3f2;outline:0}
+.ui-more-sheet button.ui-more-logout{position:sticky;bottom:0;margin-top:8px;box-shadow:0 12px 0 #fff,0 -8px 10px -6px #fff;background:#fef3f2;color:#b42318;border-color:#f0c8c8;font-weight:700}
+
+/* PC: the product list was capped at 180px by an old inline rule, leaving the page half empty. Fill the screen instead. */
+@media (min-width:1024px){
+  .search-results-box.is-product-grid{max-height:calc(100dvh - 330px);min-height:300px}
+  .search-results-box.is-product-list{max-height:calc(100dvh - 330px)}
+  .app-sidebar{box-sizing:border-box;top:64px;height:calc(100dvh - 64px);overflow-y:auto}   /* border-box: footer + Log out were pushed ~40px below the screen */
+  .pos-checkout{max-height:calc(100dvh - 84px)}
+  /* Long carts scroll inside their own card so the total and payment buttons stay in view. */
+  #cart-body{max-height:calc(100dvh - 540px);min-height:110px;overflow-y:auto}
+}
+/* Cart panel must never scroll sideways (was showing a stray horizontal bar on narrow PC windows). */
+.pos-checkout{overflow-x:hidden}
+.pos-checkout *{min-width:0}
+.cart-row{max-width:100%}
+.qty-step input{min-width:0;width:64px;text-align:center}
+
+/* Customers tab: outlet group rows */
+tr.cust-group td{background:#eef6f1;color:#0f4d34;font-size:.9rem;padding:8px 10px;border-top:2px solid #cfe3d6}
+
+.pos-checkout select{max-width:100%}
+.pos-product-card .btn-sm[disabled]{background:#eef1ef!important;color:#7a857f!important;border:1px dashed #cfd6d2!important;cursor:not-allowed;font-weight:600}

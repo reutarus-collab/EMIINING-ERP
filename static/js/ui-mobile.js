@@ -161,7 +161,7 @@
       nav.appendChild(b); items.push([b, orig]);
     });
     var rest = btns.filter(function (b) { return !used[tabId(b)]; });
-    if (rest.length) {
+    {
       var more = document.createElement('button'); more.type = 'button'; more.innerHTML = '<span class="ui-nav-icon" aria-hidden="true">' + icon('more') + '</span><span>More</span>';
       more.addEventListener('click', function () { sheet.classList.add('open'); scrim.classList.add('open'); });
       nav.appendChild(more); items.push([more, null]);
@@ -177,6 +177,9 @@
         b.addEventListener('click', function () { close(); orig.click(); });
         sheet.appendChild(b); items.push([b, orig]);
       });
+      var out = document.createElement('button'); out.type = 'button'; out.className = 'ui-more-logout'; out.textContent = 'Log out';
+      out.addEventListener('click', function () { close(); if (window.appLogout) window.appLogout(); else location.href = '/logout'; });
+      sheet.appendChild(out);
     }
     scrim.addEventListener('click', close);
     document.body.appendChild(scrim); document.body.appendChild(sheet); document.body.appendChild(nav);

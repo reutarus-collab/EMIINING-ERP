@@ -37,16 +37,17 @@ NUTRIENT_SEED = [
     _n('CP', 'Crude protein', '%', 'asfed', 'basic', ['crude protein', 'cp', 'protein']),
     _n('CF', 'Crude fibre', '%', 'asfed', 'basic', ['crude fibre', 'crude fiber', 'cf', 'fibre', 'fiber']),
     _n('FAT', 'Crude fat', '%', 'asfed', 'basic', ['crude fat', 'fat', 'ether extract', 'ee']),
-    _n('NDF', 'NDF', '%', 'asfed', 'fibre', ['ndf']),
-    _n('ADF', 'ADF', '%', 'asfed', 'fibre', ['adf']),
+    # Ruminant fibre is stored and required per kg DRY MATTER (dairy sheets are DM basis), so no conversion is ever needed.
+    _n('NDF', 'NDF', '%', 'dm', 'fibre', ['ndf'], per='dm'),
+    _n('ADF', 'ADF', '%', 'dm', 'fibre', ['adf'], per='dm'),
     _n('ME', 'ME', 'Mcal/kg', 'asfed', 'energy', ['me', 'me mcal kg', 'me mcal']),
     _n('ME_KCAL', 'ME', 'kcal/kg', 'asfed', 'energy', ['me kcal', 'me kcal kg']),
     _n('NEL', 'NEL', 'Mcal/kg DM', 'dm', 'energy', ['nel', 'nel mcal kg dm', 'nel mcal kg'], per='dm'),
     _n('RDP', 'RDP', '% of CP', 'pct_cp', 'protein', ['rdp'], per='CP', scale=100.0),
     _n('RUP', 'RUP', '% of CP', 'pct_cp', 'protein', ['rup'], per='CP', scale=100.0),
-    _n('CA', 'Calcium', '%', 'asfed', 'mineral', ['calcium', 'ca']),
-    _n('TP', 'Total phosphorus', '%', 'asfed', 'mineral', ['total phosphorus', 'total phos', 'total p', 'tp']),
-    _n('AVP', 'Available phosphorus', '%', 'asfed', 'mineral',
+    _n('CA', 'Calcium', '%', 'dm', 'mineral', ['calcium', 'ca'], per='dm'),
+    _n('TP', 'Total phosphorus', '%', 'dm', 'mineral', ['total phosphorus', 'total phos', 'total p', 'tp'], per='dm'),
+    _n('AVP', 'Available phosphorus', '%', 'dm', 'mineral',
        ['available phosphorus', 'avail phos', 'available p', 'avail p', 'avp', 'av p']),
     _n('NA', 'Sodium', '%', 'asfed', 'mineral', ['sodium', 'na']),
     _n('K', 'Potassium', '%', 'asfed', 'mineral', ['potassium', 'k']),
@@ -106,7 +107,10 @@ LEGACY = {'CP': 'crude_protein_pct', 'ME': 'metabolizable_energy_mcal', 'CF': 'c
           'CA': 'calcium_pct', 'AVP': 'phosphorus_pct', 'LYS_TOT': 'lysine_pct', 'MET_TOT': 'methionine_pct'}
 
 # Row labels that mean "this nutrient divided by that nutrient" rather than a plain nutrient.
-RATIO_ALIASES = {'ca p': ('CA', 'TP', 1.0), 'ca tp': ('CA', 'TP', 1.0), 'ca avp': ('CA', 'AVP', 1.0)}
+# "Ca:P" means Ca : AVAILABLE P (decision Nov 2026). Total P is an indicator for the phytase decision, not a ratio basis.
+# An explicit "Ca:total P" label still maps to total P.
+RATIO_ALIASES = {'ca p': ('CA', 'AVP', 1.0), 'ca avp': ('CA', 'AVP', 1.0), 'ca ap': ('CA', 'AVP', 1.0),
+                 'ca tp': ('CA', 'TP', 1.0), 'ca total p': ('CA', 'TP', 1.0)}
 
 
 def norm(text):
@@ -117,7 +121,12 @@ def norm(text):
 
 def seed_nutrients():
     """Create any missing built-in nutrient. Never overwrites something you edited."""
-    have = {n.code for n in Nutrient.query.all()}
+    existing = {n.code: n for n in Nutrient.query.all()}
+    have = set(existing)
+    for code in ('NDF', 'ADF', 'CA', 'TP', 'AVP'):   # one-time upgrade: fibre, Ca and P are DM-basis nutrients (Nov 2026 decision)
+        n = existing.get(code)
+        if n is not None and n.basis != 'dm':
+            n.basis, n.line_per = 'dm', 'dm'
     for order, s in enumerate(NUTRIENT_SEED):
         if s['code'] in have:
             continue
@@ -173,19 +182,34 @@ def raw_matrix(ing_ids, codes=None):
     if not ids:
         return raw, src
     q = IngredientNutrient.query.filter(IngredientNutrient.ingredient_id.in_(ids))
+    want = None
     if codes is not None:
-        q = q.filter(IngredientNutrient.nutrient_code.in_(list(codes)))
+        want = set(codes)
+        if 'ME_KCAL' in want or 'ME' in want:          # one energy value serves both units
+            want |= {'ME', 'ME_KCAL'}
+        q = q.filter(IngredientNutrient.nutrient_code.in_(list(want)))
     for r in q.all():
         raw[r.ingredient_id][r.nutrient_code] = r.value
         src[r.ingredient_id][r.nutrient_code] = r.source or 'entered'
     for ing in FeedIngredient.query.filter(FeedIngredient.id.in_(ids)).all():
         for code, col in LEGACY.items():
-            if (codes is None or code in codes) and code not in raw[ing.id]:
+            if (want is None or code in want) and code not in raw[ing.id]:
                 v = getattr(ing, col, 0.0) or 0.0
                 if v > 0:
                     raw[ing.id][code] = float(v)
                     src[ing.id][code] = 'item master (old field)'
+    for iid in ids:                                    # one energy value serves both units: ME (Mcal/kg) <-> ME_KCAL (kcal/kg)
+        r, sr = raw[iid], src[iid]
+        if 'ME_KCAL' not in r and r.get('ME'):
+            if want is None or 'ME_KCAL' in want:
+                r['ME_KCAL'] = float(r['ME']) * 1000.0; sr['ME_KCAL'] = 'from ME (Mcal/kg) x 1000'
+        elif 'ME' not in r and r.get('ME_KCAL'):
+            if want is None or 'ME' in want:
+                r['ME'] = float(r['ME_KCAL']) / 1000.0; sr['ME'] = 'from ME (kcal/kg) / 1000'
     return raw, src
+
+
+DM_FALLBACK_CODES = {'CA', 'TP', 'AVP'}
 
 
 def build_table(ing_ids, nutrients, codes):
@@ -205,7 +229,11 @@ def build_table(ing_ids, nutrients, codes):
             elif c in ('DM', 'CP') or basis == 'asfed':
                 t[c] = v
             elif basis == 'dm':
-                t[c] = None if dm is None else v * dm / 100.0
+                if dm is None and c in DM_FALLBACK_CODES:      # Ca/P: with no DM on file take the value as entered (and warn)
+                    t[c] = v
+                    src[i][c] = (src[i].get(c) or 'entered') + ' | no DM on file: used as entered'
+                else:
+                    t[c] = None if dm is None else v * dm / 100.0
             elif basis == 'pct_cp':
                 t[c] = None if cp is None else v * cp / 100.0
             else:
@@ -422,7 +450,28 @@ def verify(recipe_pct, lines, table, info, bounds=None, total_tol=0.1):
     only_missing = bool(issues) and len(issues) == len(missing)
     status = 'pass' if not issues else ('incomplete' if only_missing else 'fail')
     return dict(status=status, releasable=status == 'pass', issues=issues, warnings=warnings, lines=results,
+                indicators=indicators(frac, table) if frac else {},
                 total_pct=round(total, 4), cost_per_kg=round(recipe_cost(frac, {i: info[i]['price'] for i in info if i in frac}), 4) if frac else 0.0)
+
+
+def indicators(recipe_frac, table):
+    """Informational numbers that are never enforced: total P, available P and the phytate-bound P gap
+    (total minus available) that signals how much a phytase could release. None when data is missing."""
+    out = {}
+    for code in ('TP', 'AVP'):
+        num, ok = 0.0, True
+        for iid, x in recipe_frac.items():
+            if x <= 0:
+                continue
+            v = table.get(iid, {}).get(code)
+            if v is None:
+                ok = False
+                break
+            num += x * v
+        out[code] = round(num, 4) if ok else None
+    tp, avp = out['TP'], out['AVP']
+    out['PHYTATE_P'] = round(tp - avp, 4) if tp is not None and avp is not None else None
+    return out
 
 
 def _limit_text(r):
@@ -595,7 +644,8 @@ def optimize(ids, lines, table, nutrients, info, bounds=None, batch_kg=1000.0, p
                 recipe=lines_out, lines=exact, rounded_lines=rounded_eval,
                 rounded_ok=not any(r['status'] == 'fail' for r in rounded_eval),
                 rounded_cost_per_kg=round(recipe_cost(rounded_frac, prices), 4), precision_kg=precision_kg,
-                sensitivity=sens, excluded=_excluded(ids, missing, names), safety_margin=margin_used)
+                sensitivity=sens, excluded=_excluded(ids, missing, names), safety_margin=margin_used,
+                indicators=indicators(recipe, table))
 
 
 def _excluded(ids, missing, names):
@@ -631,9 +681,10 @@ def _diagnose(ids, lp_lines, table, prices, lo, hi, nutrients, names):
 
 
 TEMPLATE_DAIRY = [  # (code, per, scale, min, max): copied from the user's own formulation sheet, Oct 2026
+    # Dairy requirements are on a DRY MATTER basis (Nov 2026): NDF, ADF, Ca and P are evaluated per kg DM.
     ('DM', 'asfed', 1, None, None), ('NEL', 'dm', 1, 1.60, None), ('RDP', 'CP', 100, 60, None), ('RUP', 'CP', 100, 35, None),
-    ('NDF', 'asfed', 1, 22, None), ('ADF', 'asfed', 1, 12, None), ('CA', 'asfed', 1, 1.00, None), ('TP', 'asfed', 1, None, None),
-    ('AVP', 'asfed', 1, 0.35, None), ('CA', 'TP', 1, None, None), ('K', 'asfed', 1, 0.80, None), ('CL', 'asfed', 1, 0.30, None),
+    ('NDF', 'dm', 1, 22, None), ('ADF', 'dm', 1, 12, None), ('CA', 'dm', 1, 1.00, None), ('TP', 'dm', 1, None, None),
+    ('AVP', 'dm', 1, 0.35, None), ('CA', 'AVP', 1, None, None), ('K', 'asfed', 1, 0.80, None), ('CL', 'asfed', 1, 0.30, None),
     ('MN', 'asfed', 1, 50, None), ('NA', 'asfed', 1, 0.30, None), ('ZN', 'asfed', 1, 50, None)]
 
 
@@ -646,7 +697,7 @@ POULTRY_STAGES = [('Chick starter', 'Poultry - Chick starter (SID-AA)'), ('Growe
 def poultry_sid_lines():
     """(code, per, scale): energy, protein, SID amino acids, key minerals, then each SID amino acid as % of SID lysine."""
     lines = [('ME_KCAL', 'asfed', 1.0), ('CP', 'asfed', 1.0)] + [(c, 'asfed', 1.0) for c in SID_CORE]
-    lines += [('CA', 'asfed', 1.0), ('AVP', 'asfed', 1.0), ('NA', 'asfed', 1.0), ('CL', 'asfed', 1.0)]
+    lines += [('CA', 'dm', 1.0), ('AVP', 'dm', 1.0), ('NA', 'asfed', 1.0), ('CL', 'asfed', 1.0)]
     lines += [(c, 'SID_LYS', 100.0) for c in SID_CORE if c != 'SID_LYS']
     return lines
 
@@ -672,8 +723,24 @@ def seed_templates():
                                          'specification for this strain and age, then Save profile.',
                                   notes='Limits are blank on purpose.')
         for k, (code, per, scale) in enumerate(poultry_sid_lines()):
-            if code in nutrients and (per == 'asfed' or per in nutrients):
+            if code in nutrients and (per in ('asfed', 'dm') or per in nutrients):
                 prof.lines.append(RequirementLine(nutrient_code=code, per=per, scale=scale, min_value=None, max_value=None,
                                                   required=True, enabled=True, sort=k))
         db.session.add(prof)
+    db.session.commit()
+    upgrade_dairy_profiles()
+
+
+DM_LINE_CODES = {'NDF', 'ADF', 'CA', 'TP', 'AVP'}
+
+
+def upgrade_dairy_profiles():
+    """Idempotent. In every profile NDF, ADF, Ca and P lines are evaluated per kg DM, and the Ca:P ratio is Ca : available P
+    (owner decisions, Nov 2026)."""
+    for prof in RequirementProfile.query.all():
+        for ln in prof.lines:
+            if ln.nutrient_code in DM_LINE_CODES and ln.per == 'asfed':
+                ln.per = 'dm'
+            elif ln.nutrient_code == 'CA' and ln.per == 'TP':
+                ln.per = 'AVP'
     db.session.commit()

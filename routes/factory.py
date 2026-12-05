@@ -233,6 +233,8 @@ def record_production_run():
     saved = db.session.get(SavedFormula, formula_id)
     if saved is None or saved.name.lower() != formula_name.lower():
         return jsonify(status='error', message='The selected saved formula does not match this production run.'), 409
+    if saved.is_archived:
+        return jsonify(status='error', message='Formula "%s" is archived. Restore it from the Formula Library before using it in production.' % saved.name), 409
     gate = release_check(saved)
     gate_status, gate_reasons, override_by, override_reason = 'PASS', None, None, None
     if not gate['ok']:
@@ -463,17 +465,20 @@ def _formula_json(fm, costs):
     lines, unpriced, weighted = [], [], 0.0
     for ln in fm.lines:
         ing = db.session.get(FeedIngredient, ln.ingredient_id)
-        c = costs.get(ln.ingredient_id, 0.0)
+        manual = ln.manual_cost if (ln.manual_cost or 0) > 0 else None
+        c = manual if manual is not None else costs.get(ln.ingredient_id, 0.0)
         if c <= 0:
             unpriced.append(ing.name if ing else '?')
         weighted += ln.pct * c
         lines.append({'ingredient_id': ln.ingredient_id,
                       'ingredient_name': ing.name if ing else '?',
-                      'pct': ln.pct, 'cost_per_kg': round(c, 2)})
+                      'pct': ln.pct, 'cost_per_kg': round(c, 2),
+                      'manual_cost': manual, 'is_manual': manual is not None})
     total = sum(l['pct'] for l in lines)
     from routes.nutrition import release_check
     gate = release_check(fm)
-    return {'id': fm.id, 'name': fm.name, 'notes': fm.notes or '', 'controlled': gate.get('controlled', False),
+    return {'id': fm.id, 'name': fm.name, 'notes': fm.notes or '', 'is_archived': bool(fm.is_archived),
+            'archived_at': fm.archived_at.isoformat() if fm.archived_at else None, 'controlled': gate.get('controlled', False),
             'releasable': gate.get('ok', False), 'release_reasons': gate.get('reasons', []),
             'gate_mode': str(current_app.config.get('FORMULA_GATE_MODE', 'enforce')).lower(),
             'total_pct': round(total, 4), 'lines': lines,
@@ -485,7 +490,10 @@ def _formula_json(fm, costs):
 @roles_required('admin', 'accountant', 'warehouse', 'factory')
 def list_saved_formulas():
     from services.models import SavedFormula
-    fms = SavedFormula.query.order_by(SavedFormula.name).all()
+    q = SavedFormula.query
+    if request.args.get('include_archived') != '1':      # pickers and production only ever see active formulas
+        q = q.filter(SavedFormula.is_archived.is_(False))
+    fms = q.order_by(SavedFormula.name).all()
     ids = {ln.ingredient_id for fm in fms for ln in fm.lines}
     costs = _current_costs(ids)
     return jsonify([_formula_json(fm, costs) for fm in fms])
@@ -512,8 +520,15 @@ def _clean_formula(data):
         try:
             iid = int(ln.get('ingredient_id'))
             pct = float(ln.get('pct'))
+            raw_cost = ln.get('manual_cost')
+            manual = None if raw_cost in (None, '') else float(raw_cost)
         except (TypeError, ValueError, AttributeError):
-            raise ValueError('Every line needs an ingredient and a percentage.')
+            raise ValueError('Every line needs an ingredient, a percentage and (optionally) a numeric cost.')
+        if manual is not None and (not math.isfinite(manual) or manual < 0 or manual > 100000):
+            raise ValueError('A manual cost must be a number from 0 to 100000 KSh per kg.')
+        if manual is not None and manual == 0:
+            manual = None                                   # 0 means "use the live cost"
+        
         if not math.isfinite(pct) or pct <= 0 or pct > 100:
             raise ValueError('Percentages must be above 0 and at most 100.')
         if iid in seen:
@@ -522,8 +537,8 @@ def _clean_formula(data):
         if not ing or 'raw' not in (ing.category or '').lower():
             raise ValueError('Every ingredient must be a Raw item.')
         seen.add(iid)
-        lines.append((iid, round(pct, 4)))
-    total = sum(p for _, p in lines)
+        lines.append((iid, round(pct, 4), None if manual is None else round(manual, 4)))
+    total = sum(p for _, p, _m in lines)
     if abs(total - 100.0) > 0.1:
         raise ValueError('Percentages add up to %.3f%%. They must total 100%% (within 0.1).' % total)
     return name, notes, lines
@@ -548,8 +563,8 @@ def save_formula():
         if same_name and same_name.id != fm.id:
             return jsonify(status='error', message='Another formula already uses that name.'), 409
     elif same_name:
-        existing = {l.ingredient_id: round(l.pct, 4) for l in same_name.lines}
-        if existing == dict(lines) and (same_name.notes or '') == notes:
+        existing = {l.ingredient_id: (round(l.pct, 4), l.manual_cost) for l in same_name.lines}
+        if existing == {i: (p, m) for i, p, m in lines} and (same_name.notes or '') == notes:
             return jsonify(status='success', id=same_name.id, duplicate=True)  # safe retry
         return jsonify(status='error', message='A formula with this name already exists. Open it from the list to edit.'), 409
     try:
@@ -560,8 +575,8 @@ def save_formula():
             fm.name, fm.notes = name, notes
             fm.lines = []
             db.session.flush()
-        for iid, pct in lines:
-            fm.lines.append(SavedFormulaLine(ingredient_id=iid, pct=pct))
+        for iid, pct, manual in lines:
+            fm.lines.append(SavedFormulaLine(ingredient_id=iid, pct=pct, manual_cost=manual))
         db.session.commit()
         return jsonify(status='success', id=fm.id)
     except IntegrityError:
@@ -570,6 +585,28 @@ def save_formula():
     except Exception as exc:
         db.session.rollback()
         return error_response(exc)
+
+
+@factory_bp.route('/api/factory/formulas/<int:formula_id>/archive', methods=['POST'])
+@roles_required('admin', 'factory')
+def archive_formula(formula_id):
+    from services.models import SavedFormula
+    fm = SavedFormula.query.get_or_404(formula_id)
+    if not fm.is_archived:
+        fm.is_archived, fm.archived_at = True, datetime.utcnow()
+        db.session.commit()
+    return jsonify(status='success', id=fm.id, is_archived=True)
+
+
+@factory_bp.route('/api/factory/formulas/<int:formula_id>/restore', methods=['POST'])
+@roles_required('admin', 'factory')
+def restore_formula(formula_id):
+    from services.models import SavedFormula
+    fm = SavedFormula.query.get_or_404(formula_id)
+    if fm.is_archived:
+        fm.is_archived, fm.archived_at = False, None
+        db.session.commit()
+    return jsonify(status='success', id=fm.id, is_archived=False)
 
 
 @factory_bp.route('/api/factory/formulas/<int:formula_id>', methods=['DELETE'])

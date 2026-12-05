@@ -40,8 +40,10 @@ def _info(ids):
     costs = _costs(ids)
     out = {}
     for ing in FeedIngredient.query.filter(FeedIngredient.id.in_(ids)).all():
-        out[ing.id] = dict(name=ing.name, price=float(costs.get(ing.id, ing.cost_per_kg or 0.0)),
-                           max_pct=float(ing.max_inclusion_pct if ing.max_inclusion_pct else 100.0),
+        repl = float(getattr(ing, 'replacement_cost_per_kg', 0.0) or 0.0)
+        out[ing.id] = dict(name=ing.name, price=repl if repl > 0 else float(costs.get(ing.id, ing.cost_per_kg or 0.0)),
+                           price_basis='replacement price' if repl > 0 else 'stock cost',
+                           max_pct=float(100.0 if ing.max_inclusion_pct is None else ing.max_inclusion_pct),
                            is_raw='raw' in (ing.category or '').lower())
     return out
 
@@ -70,6 +72,25 @@ def _recipe(raw):
             out[iid] = pct
     if not out:
         raise ValueError('Enter an inclusion above 0 for at least one ingredient.')
+    return out
+
+
+def _manual_costs(raw):
+    """[{ingredient_id, pct, manual_cost?}] -> {id: cost>0}. Blank or 0 means 'use the live cost'."""
+    out = {}
+    for r in (raw if isinstance(raw, list) else []):
+        try:
+            c = r.get('manual_cost')
+            if c in (None, '', 0, '0'):
+                continue
+            c = float(c)
+            iid = int(r.get('ingredient_id'))
+        except (TypeError, ValueError, AttributeError):
+            raise ValueError('Manual costs must be numbers above 0.')
+        if not math.isfinite(c) or c < 0 or c > 100000:
+            raise ValueError('A manual cost must be a number from 0 to 100000 KSh per kg.')
+        if c > 0:
+            out[iid] = round(c, 4)
     return out
 
 
@@ -103,7 +124,7 @@ def bootstrap():
         profiles=[dict(id=p.id, name=p.name, species=p.species, stage=p.stage or '', source=p.source or '', notes=p.notes or '')
                   for p in RequirementProfile.query.order_by(RequirementProfile.name).all()],
         ingredients=[dict(id=i.id, name=i.name, price=round(float(costs.get(i.id, i.cost_per_kg or 0.0)), 4),
-                          max_pct=float(i.max_inclusion_pct or 100.0),
+                          max_pct=float(100.0 if i.max_inclusion_pct is None else i.max_inclusion_pct),
                           values={c: dict(value=v, source=src[i.id].get(c, '')) for c, v in raw[i.id].items()})
                      for i in ings])
 
@@ -399,10 +420,11 @@ def generate_requirement_profile():
             raise ValueError('Age falls outside the saved preset age range.')
     except (ValueError, TypeError) as exc:
         return _err(str(exc))
-    lys_pct = float(preset.sid_lys_g_mcal) * me / 10.0
+    lys_pct = float(preset.sid_lys_g_mcal) * me / 10.0          # shown to the user only; the profile enforces the RATIO
     lines = [dict(code='ME', per='asfed', scale=1, min=preset.me_min_mcal, max=preset.me_max_mcal,
                   tolerance=0, required=True, enabled=True),
-             dict(code='SID_LYS', per='asfed', scale=1, min=lys_pct, max=None,
+             # SID Lys : ME as a real ratio (g/Mcal), so lysine tracks energy anywhere inside the ME window
+             dict(code='SID_LYS', per='ME', scale=10, min=float(preset.sid_lys_g_mcal), max=None,
                   tolerance=0, required=True, enabled=True)]
     for code, ratio in json.loads(preset.ideal_aa_json or '{}').items():
         lines.append(dict(code=code, per='SID_LYS', scale=100, min=float(ratio), max=None,
@@ -411,7 +433,8 @@ def generate_requirement_profile():
     clean = _clean_lines(lines, nutrients)
     if RequirementProfile.query.filter(db.func.lower(RequirementProfile.name) == name.lower()).first():
         return _err('A requirement profile already uses that name.', 409)
-    p = RequirementProfile(name=name[:100], species='poultry', stage=f'{preset.stage} · {age} d' if age is not None else preset.stage,
+    species = 'pig' if str(d.get('species') or '').lower() == 'pig' else 'poultry'
+    p = RequirementProfile(name=name[:100], species=species, stage=f'{preset.stage} · {age} d' if age is not None else preset.stage,
         source=f'Generated from owner preset: {preset.name}; {preset.source}', notes=f'Target ME: {me:g} Mcal/kg; generated profile is editable and not released.')
     p.lines = [RequirementLine(nutrient_code=l['code'], per=l['per'], scale=l['scale'], min_value=l['min'], max_value=l['max'],
         tolerance=l['tolerance'], required=True, enabled=True, sort=i) for i, l in enumerate(clean)]
@@ -422,12 +445,45 @@ def generate_requirement_profile():
 # ----------------------------------------------------------------------------------------- calculation
 def _prep(ids, lines):
     nutrients = fe.load_nutrients()
-    table, _ = fe.build_table(ids, nutrients, fe.needed_codes(lines, nutrients))
+    codes = fe.needed_codes(lines, nutrients) | {c for c in ('TP', 'AVP') if c in nutrients}   # P indicators are always shown
+    table, _ = fe.build_table(ids, nutrients, codes)
     return nutrients, table, _info(ids)
 
 
 def _saved_bounds(profile):
     return {b.ingredient_id: {'min': float(b.min_pct), 'max': float(b.max_pct)} for b in profile.ingredient_bounds} if profile else {}
+
+
+def _dm_missing_warnings(ids, lines, info):
+    """Ca/P are per kg DM. An ingredient with no dry matter on file is used as entered, and the person is told."""
+    if not any((l.get('code') in fe.DM_FALLBACK_CODES and l.get('per') in ('dm', 'asfed')) or l.get('per') == 'dm' and l.get('code') in fe.DM_FALLBACK_CODES for l in (lines or [])):
+        return []
+    raw, _ = fe.raw_matrix(list(ids), ['DM'])
+    names = [info[i]['name'] for i in ids if i in info and not raw.get(i, {}).get('DM')]
+    return [f'No dry matter on file for {", ".join(names[:6])}{"..." if len(names) > 6 else ""}: their Ca/P were used as entered. '
+            f'Fill in DM to make the dry-matter figures exact.'] if names else []
+
+
+def _uses_ruminant_protein(lines):
+    """RDP/RUP degradability warnings only matter when the profile has RDP or RUP lines (poultry and pig profiles do not)."""
+    return any(l.get('code') in ('RDP', 'RUP') or l.get('per') in ('RDP', 'RUP') for l in (lines or []))
+
+
+def _stock_bounds(ids, batch_kg, supplied):
+    """Upper inclusion limit = kg on hand / batch kg, so the optimiser can only use what the outlet actually has."""
+    from services.models import LocationStock
+    from services.inventory import resolve_location
+    try:
+        loc = resolve_location(request.args.get('location_id'))
+        stock = {r.ingredient_id: (r.quantity_kg or 0.0) - (r.reserved_quantity_kg or 0.0)
+                 for r in LocationStock.query.filter_by(location_id=loc.id).all()}
+    except ValueError:
+        stock = {}
+    out = {}
+    for iid in ids:
+        kg = max(0.0, float(stock.get(iid, 0.0)))
+        out[iid] = {'min': 0.0, 'max': min(100.0, round(100.0 * kg / batch_kg, 4))}
+    return _merge_bounds(supplied, out)
 
 
 def _merge_bounds(saved, supplied):
@@ -438,6 +494,37 @@ def _merge_bounds(saved, supplied):
     return out
 
 
+@nutrition_bp.route('/api/nutrition/replacement-prices', methods=['POST'])
+@roles_required(*EDIT_ROLES)
+def set_replacement_prices():
+    """Save today's buy price per kg for ingredients. The optimiser uses it instead of the moving-average stock cost."""
+    d = request.get_json(silent=True) or {}
+    prices, saved = d.get('prices'), 0
+    if not isinstance(prices, dict) or not prices or len(prices) > 200:
+        return _err('Send prices as {ingredient_id: price per kg}.')
+    for k, v in prices.items():
+        try:
+            iid, price = int(k), float(v)
+        except (TypeError, ValueError):
+            return _err('Prices must be numbers.')
+        if not math.isfinite(price) or price < 0 or price > 1e6:
+            return _err('Prices must be between 0 and 1,000,000. Use 0 to clear one.')
+        ing = db.session.get(FeedIngredient, iid)
+        if ing is not None and 'raw' in (ing.category or '').lower():
+            ing.replacement_cost_per_kg = price; saved += 1
+    db.session.commit()
+    return jsonify(status='success', saved=saved)
+
+
+@nutrition_bp.route('/api/nutrition/profiles/load-standard', methods=['POST'])
+@roles_required(*EDIT_ROLES)
+def load_standard_profiles_route():
+    """Create the standard breeder / NRC profiles that do not exist yet. Never overwrites or deletes."""
+    from services.requirement_packs import load_standard_profiles
+    created, skipped = load_standard_profiles(db, RequirementProfile, RequirementLine)
+    return jsonify(status='success', created=len(created), skipped=len(skipped), names=created)
+
+
 @nutrition_bp.route('/api/nutrition/verify', methods=['POST'])
 @roles_required(*LAB_ROLES)
 def verify_route():
@@ -446,6 +533,7 @@ def verify_route():
     nutrients = fe.load_nutrients()
     try:
         recipe = _recipe(d.get('recipe'))
+        manual = _manual_costs(d.get('recipe'))
         lines = _clean_lines(d.get('lines'), nutrients)
         bounds = _bounds(d.get('bounds'))
     except ValueError as exc:
@@ -454,8 +542,13 @@ def verify_route():
     profile = db.session.get(RequirementProfile, int(d.get('profile_id'))) if d.get('profile_id') else None
     bounds = _merge_bounds(_saved_bounds(profile), bounds)
     nutrients, table, info = _prep(ids, lines)
+    for iid, c in manual.items():                      # typed-in costs win over live costs for this check
+        if iid in info:
+            info[iid]['price'] = c
     res = fe.verify(recipe, lines, table, info, bounds)
-    res['warnings'] += fe.rdp_rup_warnings(ids, nutrients, {i: info[i]['name'] for i in info})
+    if _uses_ruminant_protein(lines):
+        res['warnings'] += fe.rdp_rup_warnings(ids, nutrients, {i: info[i]['name'] for i in info})
+    res['warnings'] += _dm_missing_warnings(ids, lines, info)
     res['data_hash'] = fe.formula_data_hash(recipe, lines, table, bounds)
     res['recipe'] = [dict(ingredient_id=i, ingredient=info[i]['name'], pct=recipe[i],
                           price=info[i]['price']) for i in ids if i in info]
@@ -482,6 +575,8 @@ def optimize_route():
     nutrients, table, info = _prep(ids, lines)
     profile = db.session.get(RequirementProfile, int(d.get('profile_id'))) if d.get('profile_id') else None
     bounds = _merge_bounds(_saved_bounds(profile), bounds)
+    if d.get('limit_to_stock'):
+        bounds = _stock_bounds(ids, batch, bounds)
     if any(i not in info or not info[i]['is_raw'] for i in ids):
         return _err('Every ingredient must be a Raw item.')
     for k, v in (d.get('prices') or {}).items():          # one-off price overrides, like typing a price into Excel
@@ -492,7 +587,7 @@ def optimize_route():
             return _err('Price overrides must be numbers above 0.')
     res = fe.optimize(ids, lines, table, nutrients, info, bounds, batch, precision, bool(d.get('exclude_missing')))
     if res.get('status') in ('optimal', 'infeasible'):
-        res['warnings'] = fe.rdp_rup_warnings(ids, nutrients, {i: info[i]['name'] for i in info})
+        res['warnings'] = (fe.rdp_rup_warnings(ids, nutrients, {i: info[i]['name'] for i in info}) if _uses_ruminant_protein(lines) else []) + _dm_missing_warnings(ids, lines, info)
     return jsonify(**res)
 
 
@@ -523,6 +618,7 @@ def save_checked_formula():
         return _err('Give the formula a name (up to 100 characters).')
     try:
         recipe = _recipe(d.get('recipe'))
+        manual = _manual_costs(d.get('recipe'))
     except ValueError as exc:
         return _err(str(exc))
     try:
@@ -544,7 +640,7 @@ def save_checked_formula():
         fm = SavedFormula(name=name)
         db.session.add(fm)
     fm.name, fm.notes, fm.profile_id = name, str(d.get('notes') or '').strip()[:300], prof.id
-    fm.lines = [SavedFormulaLine(ingredient_id=i, pct=round(p, 4)) for i, p in recipe.items()]
+    fm.lines = [SavedFormulaLine(ingredient_id=i, pct=round(p, 4), manual_cost=manual.get(i)) for i, p in recipe.items()]
     db.session.flush()
     chk = release_check(fm)
     fm.last_verified_ok, fm.last_verified_at = chk['ok'], datetime.utcnow()
@@ -692,6 +788,7 @@ WUFFDA_HEADERS = {
     'leu': 'SID_LEU', 'lys': 'SID_LYS', 'met': 'SID_MET', 'cys': 'SID_CYS', 'tsaa': 'SID_MC', 'phe': 'SID_PHE',
     'tyr': 'SID_TYR', 'taaa': 'SID_TAAA', 'thr': 'SID_THR', 'trp': 'SID_TRP', 'val': 'SID_VAL',
 }
+DM_BASIS_CODES = {'NDF', 'ADF', 'CA', 'TP', 'AVP'}
 SKIP_HEADERS = {'ca p': 'Ca:P is calculated by the Lab, not stored', 'weight': 'Weight', 'min': 'Min', 'max': 'Max'}
 
 
@@ -893,6 +990,9 @@ def import_ingredients():
                    created=created, max_updated=max_updated,
                    columns=sorted({nutrients[c].name if c in nutrients else ('ME' if c == 'ME_AUTO' else c) for c in colmap.values()}),
                    unknown_columns=hints, ignored_columns=ignored,
+                   assumptions=(['Amino acid columns without the word "total" are read as SID (standardised ileal digestible). '
+                                 'Label a column "Total Lysine" etc. if it holds total amino acids.']
+                                if any(str(c).startswith('SID_') for c in colmap.values()) else []),
                    skipped_rows=[r['row'] for r in out_rows if r['status'] not in ('ok', 'new')], error_count=errors,
                    note='Blank cells are left alone: they never overwrite a value and are never treated as zero.')
 
@@ -1044,6 +1144,13 @@ def import_requirements():
             hi = None
         parsed.append(dict(label=label, code=code, per=per, scale=scale, min=lo, max=hi,
                            required=lo is not None or hi is not None, enabled=True, notes=notes))
+    # Ruminant requirement sheets (NEL / RDP / RUP present, or species chosen) are on a DRY MATTER basis: NDF, ADF, Ca and P
+    # are evaluated per kg DM. Poultry and pig sheets stay as-fed.
+    ruminant = str(form.get('species') or '').lower() in ('ruminant', 'dairy') or any(p_['code'] in ('NEL', 'RDP', 'RUP') for p_ in parsed)
+    if ruminant:
+        for p_ in parsed:
+            if p_['code'] in DM_BASIS_CODES and p_['per'] == 'asfed':
+                p_['per'] = 'dm'
     if not parsed:
         return _err('No usable rows found. Upload the WUFFDA workbook with its Nutrients sheet, or paste a table with Nutrient, Min, (Actual), Max, (Unit).', problems=problems)
     if commit:

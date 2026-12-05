@@ -102,11 +102,11 @@ class NutritionRouteTests(unittest.TestCase):
         self.assertIn('Relaxing any ONE', r2['diagnosis'][0])
 
     # ---- ingredient import ---------------------------------------------------------------------
-    def test_paste_import_previews_then_commits_and_never_guesses_sid_or_zero(self):
-        text = 'Ingredient\tCP\tCa\tSID Lys\tLysine\tSource\nMaize\t8.5\t0.02\t\t0.25\tlab 2026\nSoya bean meal\t44\t0.3\t2.6\t2.9\t\nGhost\t1\t1\t1\t1\t'
+    def test_paste_import_previews_then_commits_bare_aa_is_sid_total_is_explicit(self):
+        text = 'Ingredient\tCP\tCa\tLysine\tTotal Lysine\tSource\nMaize\t8.5\t0.02\t\t0.28\tlab 2026\nSoya bean meal\t44\t0.3\t2.6\t2.9\t\nGhost\t1\t1\t1\t1\t'
         pre = self.post('/api/nutrition/import/ingredients', json={'text': text}).get_json()
         self.assertFalse(pre['committed'])
-        self.assertTrue(any('Lysine' in h and 'never assumed to be SID' in h for h in pre['unknown_columns']))
+        self.assertTrue(any('read as SID' in a for a in pre['assumptions']))          # the convention is stated, never silent
         st = {r['name']: r['status'] for r in pre['rows']}
         self.assertEqual(st, {'Maize': 'ok', 'Soya bean meal': 'confirm', 'Ghost': 'no_match'})
         self.assertEqual(IngredientNutrient.query.count(), 0)                    # preview writes nothing
@@ -118,7 +118,7 @@ class NutritionRouteTests(unittest.TestCase):
         self.assertEqual(vals[(self.maize.id, 'CP')], (8.5, 'lab 2026'))
         self.assertNotIn((self.maize.id, 'SID_LYS'), vals)                       # blank cell: not written, not zero
         self.assertEqual(vals[(self.soya.id, 'SID_LYS')][0], 2.6)
-        self.assertFalse(any(code == 'LYS_TOT' for (_, code) in vals))           # bare "Lysine" was not guessed
+        self.assertEqual(vals[(self.soya.id, 'LYS_TOT')][0], 2.9)                # explicit "Total Lysine" stays total
 
     def test_non_numeric_cells_are_reported_not_stored(self):
         text = 'Ingredient\tCP\tCa\nMaize\t#VALUE!\t0.02'
@@ -143,11 +143,11 @@ class NutritionRouteTests(unittest.TestCase):
         self.assertEqual(bad.status_code, 400)
 
     def test_local_confirmed_lab_value_wins_over_import_and_keeps_history(self):
-        self.post('/api/nutrition/import/ingredients', json={'text': 'Ingredient\tCP\tSource\nMaize\t45.4\timport layers std.xlsx', 'commit': True})
+        self.post('/api/nutrition/import/ingredients', json={'text': 'Ingredient\tCP\tCa\tSource\nMaize\t45.4\t0.02\timport layers std.xlsx', 'commit': True})
         local = self.post('/api/nutrition/ingredient-values', json={'cells': [
             {'ingredient_id': self.maize.id, 'code': 'CP', 'value': 30, 'source': 'Local lab certificate 2026-10'}]})
         self.assertEqual(local.status_code, 200, local.get_data(as_text=True))
-        self.post('/api/nutrition/import/ingredients', json={'text': 'Ingredient\tCP\tSource\nMaize\t46.1\timport layers std.xlsx', 'commit': True})
+        self.post('/api/nutrition/import/ingredients', json={'text': 'Ingredient\tCP\tCa\tSource\nMaize\t46.1\t0.02\timport layers std.xlsx', 'commit': True})
         row = IngredientNutrient.query.filter_by(ingredient_id=self.maize.id, nutrient_code='CP').one()
         self.assertEqual((row.value, row.source_type, row.confirmed), (30, 'local', True))
         history = self.c().get(f'/api/nutrition/ingredient-values/{self.maize.id}/CP/history').get_json()['values']
@@ -166,7 +166,8 @@ class NutritionRouteTests(unittest.TestCase):
         self.assertAlmostEqual(generated['sid_lys_pct'], 0.87)
         profile = RequirementProfile.query.filter_by(name='Generated starter test').one()
         self.assertEqual((profile.lines[0].nutrient_code, profile.lines[0].min_value, profile.lines[0].max_value), ('ME', 2.8, 3.0))
-        self.assertEqual((profile.lines[1].nutrient_code, profile.lines[1].min_value), ('SID_LYS', 0.87))
+        self.assertEqual((profile.lines[1].nutrient_code, profile.lines[1].per, profile.lines[1].scale), ('SID_LYS', 'ME', 10))
+        self.assertAlmostEqual(profile.lines[1].min_value, 3.0)                  # enforced as a g/Mcal RATIO, not a flat %
         self.assertEqual((profile.lines[2].nutrient_code, profile.lines[2].per, profile.lines[2].min_value), ('SID_MET', 'SID_LYS', 45.0))
 
     # ---- requirements import ----------------------------------------------------------------------
@@ -176,7 +177,9 @@ class NutritionRouteTests(unittest.TestCase):
         self.assertEqual((by[('DM', 'asfed')]['min'], by[('DM', 'asfed')]['max']), (None, None))   # 0 and 100 = no limit
         nel = by[('NEL', 'dm')]; self.assertEqual((nel['min'], nel['max']), (1.6, None))
         rup = by[('RUP', 'CP')]; self.assertEqual((rup['min'], rup['scale']), (35.0, 100.0))
-        self.assertIn(('CA', 'TP'), by)                                                          # Ca:P is a ratio line
+        self.assertIn(('CA', 'AVP'), by)                                                         # Ca:P is Ca : AVAILABLE P
+        self.assertIn(('NDF', 'dm'), by)                                                         # dairy sheet: NDF/Ca/P per kg DM
+        self.assertIn(('CA', 'dm'), by)
         self.assertEqual(by[('MN', 'asfed')]['min'], 50.0)
         self.assertEqual(by[('ZN', 'asfed')]['max'], None)                                       # 1000 mg/kg placeholder
         self.assertTrue(any('Mystery' in p for p in pre['problems']))

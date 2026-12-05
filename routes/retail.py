@@ -35,6 +35,7 @@ def stock():
         'retail_price_per_kg': i.retail_price_per_kg or 0,
         'priced': (i.retail_price_per_kg or 0) > 0,
         'sold_kg_30d': round(ranked.get(i.id, 0.0), 2),
+        'is_favourite': bool(i.is_favourite),
         }
         if show_cost:
             cost = (balance.unit_cost_per_kg if balance else 0.0) or 0.0
@@ -59,8 +60,25 @@ def prices_list():
         price = i.retail_price_per_kg or 0
         margin = round((price - cost) / price * 100, 1) if price > 0 else None
         out.append({'id': i.id, 'name': i.name, 'cost_per_kg': cost,
-                    'retail_price_per_kg': price, 'margin_pct': margin})
+                    'retail_price_per_kg': price, 'margin_pct': margin,
+                    'is_favourite': bool(i.is_favourite)})
     return jsonify(out)
+
+
+@retail_bp.route('/api/admin/favourite', methods=['POST'])
+@roles_required('admin')
+def favourite_save():
+    """Star or unstar an item. Starred items are the customer price list."""
+    data = request.get_json(silent=True) or {}
+    try:
+        item = db.session.get(FeedIngredient, int(data.get('id')))
+    except (TypeError, ValueError):
+        item = None
+    if not item:
+        return jsonify(status='error', message='Item not found.'), 404
+    item.is_favourite = bool(data.get('favourite'))
+    db.session.commit()
+    return jsonify(status='success', is_favourite=item.is_favourite)
 @retail_bp.route('/api/admin/prices', methods=['POST'])
 @roles_required('admin')
 def prices_save():
@@ -380,11 +398,12 @@ def price_list_pdf():
         cat = (cat or '').strip().lower()
         return 0 if cat == 'finished feed' else (2 if cat == 'milling service' else 1)
 
-    items = [i for i in FeedIngredient.query.filter(FeedIngredient.is_active.isnot(False)).all()
+    items = [i for i in FeedIngredient.query.filter(FeedIngredient.is_active.isnot(False),
+                                                    FeedIngredient.is_favourite.is_(True)).all()
              if (i.retail_price_per_kg or 0) > 0 or packs.get(i.id)]
     items.sort(key=lambda i: (group_rank(i.category), (i.name or '').lower()))
     if not items:
-        return jsonify(status='error', message='No priced items yet. Set prices under Retail Pricing first.'), 404
+        return jsonify(status='error', message='The price list is your starred items. Star priced items under Retail Pricing first.'), 404
 
     def money(v):
         return '{:,.0f}'.format(v) if abs(v - round(v)) < 0.005 else '{:,.2f}'.format(v)

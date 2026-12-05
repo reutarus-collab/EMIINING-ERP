@@ -14,6 +14,7 @@ class FeedIngredient(db.Model):
     conversion_factor = db.Column(db.Float, default=1.0)
 
     cost_per_kg = db.Column(db.Float, default=0.0)
+    replacement_cost_per_kg = db.Column(db.Float, default=0.0)   # what it costs to BUY today; the Lab optimises on this when set
     stock_quantity_kg = db.Column(db.Float, default=0.0)
     reserved_quantity_kg = db.Column(db.Float, default=0.0)
     bag_size_kg = db.Column(db.Float, default=70.0)
@@ -29,6 +30,8 @@ class FeedIngredient(db.Model):
     max_inclusion_pct = db.Column(db.Float, nullable=False, default=100.0)
     # False = hidden from Stock and POS only. Formulation, purchasing and rations still use the item.
     is_active = db.Column(db.Boolean, nullable=False, default=True)
+    # Admin-starred "favourite" items. The customer price list PDF contains ONLY these.
+    is_favourite = db.Column(db.Boolean, nullable=False, default=False)
 
 class Customer(db.Model):
     __tablename__ = 'customers'
@@ -545,6 +548,9 @@ class SavedFormula(db.Model):
     profile_id = db.Column(db.Integer, db.ForeignKey('requirement_profiles.id'), nullable=True)
     last_verified_ok = db.Column(db.Boolean, nullable=True)
     last_verified_at = db.Column(db.DateTime, nullable=True)
+    # Archived formulas are hidden from production pickers and the Lab, but kept for history; never deleted.
+    is_archived = db.Column(db.Boolean, nullable=False, default=False)
+    archived_at = db.Column(db.DateTime, nullable=True)
     lines = db.relationship('SavedFormulaLine', backref='formula', cascade='all, delete-orphan')
 
 
@@ -554,6 +560,9 @@ class SavedFormulaLine(db.Model):
     formula_id = db.Column(db.Integer, db.ForeignKey('saved_formulas.id'), nullable=False)
     ingredient_id = db.Column(db.Integer, db.ForeignKey('feed_ingredients.id'), nullable=False)
     pct = db.Column(db.Float, nullable=False)
+    # Optional hand-typed cost per kg for THIS formula only (what-if pricing). NULL = use the live ingredient cost.
+    # Never used for stock valuation, GRNs or the ledger.
+    manual_cost = db.Column(db.Float, nullable=True)
 
 
 class FormulaAlias(db.Model):

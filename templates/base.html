@@ -37,6 +37,7 @@
     <nav>
       <button type="button" class="header-sell" onclick="if(window.showTab)showTab('pos-tab')">Quick POS</button>
       <span id="network-status" class="status-badge online" aria-live="polite">Online</span>
+      <button type="button" class="header-logout" onclick="appLogout()">Log out</button>
     </nav>
   </header>
   <div class="container">
@@ -51,6 +52,15 @@
       navigator.serviceWorker.register('/service-worker.js', {scope: '/'}).then(() => navigator.serviceWorker.ready).then(() => {
         if (navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage('CACHE_AUTHENTICATED_SHELL');
       }).catch(() => {});
+    }
+    // Log out. Sales still waiting to upload stay on the device, but the cashier should know before leaving.
+    async function appLogout() {
+      let pending = 0;
+      try { if (window.OfflineStore) pending = (await OfflineStore.list()).length; } catch (_) {}
+      const msg = pending
+        ? pending + ' sale' + (pending === 1 ? ' is' : 's are') + ' still waiting to upload from this device. Log out anyway?'
+        : 'Log out of Emining ERP?';
+      if (confirm(msg)) location.href = '/logout';
     }
     function updateStatus() {
       const badge = document.getElementById('network-status');

@@ -189,15 +189,18 @@ async function toggleProductionLines(batchNo, button) {
 }
 
 
-let savedFormulas = [];
+let savedFormulas = [];      // ACTIVE formulas only: production pickers read this
+let allFormulas = [];        // active + archived: the Formula Library reads this
+let formulaView = 'active';
 
 async function loadSavedFormulas() {
     const sel = document.getElementById('saved-formula-select');
     if (!sel) return;
     try {
-        const res = await fetch('/api/factory/formulas', { credentials: 'same-origin' });
+        const res = await fetch('/api/factory/formulas?include_archived=1', { credentials: 'same-origin' });
         if (!res.ok) return;
-        savedFormulas = await res.json();
+        allFormulas = await res.json();
+        savedFormulas = allFormulas.filter(f => !f.is_archived);
     } catch (e) { return; }
     sel.innerHTML = savedFormulas.length ? '' : '<option value="">-- none saved --</option>';
     savedFormulas.forEach(fm => {
@@ -272,36 +275,64 @@ async function loadFormulaCosts() {
     } catch (e) {}
 }
 
+function setFormulaView(v) { formulaView = v; renderFormulaLibrary(); }
+
 function renderFormulaLibrary() {
     const body = document.getElementById('formula-list');
     if (!body) return;
-    if (!savedFormulas.length) {
-        body.innerHTML = '<tr><td colspan="5">No saved formulas yet. Click + New formula.</td></tr>';
+    const nAct = allFormulas.filter(f => !f.is_archived).length, nArc = allFormulas.length - nAct;
+    const tabs = document.getElementById('formula-view-tabs');
+    if (tabs) {
+        tabs.innerHTML = '';
+        [['active', 'Active (' + nAct + ')'], ['archived', 'Archived (' + nArc + ')']].forEach(([k, label]) => {
+            const b = document.createElement('button');
+            b.type = 'button'; b.className = 'btn-sm ' + (formulaView === k ? 'btn-success' : 'btn-info'); b.textContent = label;
+            b.addEventListener('click', () => setFormulaView(k));
+            tabs.appendChild(b); tabs.appendChild(document.createTextNode(' '));
+        });
+    }
+    const list = allFormulas.filter(f => formulaView === 'archived' ? f.is_archived : !f.is_archived);
+    if (!list.length) {
+        body.innerHTML = '<tr><td colspan="5">' + (formulaView === 'archived' ? 'No archived formulas.' : 'No saved formulas yet. Click + New formula.') + '</td></tr>';
         return;
     }
     body.innerHTML = '';
-    savedFormulas.forEach(fm => {
+    const mk = (cls, text, fn) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'btn-sm ' + cls; b.textContent = text; b.addEventListener('click', fn); return b; };
+    list.forEach(fm => {
         const tr = document.createElement('tr');
         const warn = fm.unpriced && fm.unpriced.length ? ' (no cost: ' + fm.unpriced.join(', ') + ')' : '';
+        const manualN = fm.lines.filter(l => l.is_manual).length;
         tr.innerHTML = '<td></td><td>' + fm.lines.length + '</td><td>' + Number(fm.total_pct).toFixed(3) +
-            '</td><td>' + Number(fm.cost_per_kg).toFixed(2) + escHtml(warn) + '</td><td></td>';
+            '</td><td>' + Number(fm.cost_per_kg).toFixed(2) + escHtml(warn) + (manualN ? ' <small>(' + manualN + ' manual)</small>' : '') + '</td><td></td>';
         tr.children[0].textContent = fm.name;
-        const view = document.createElement('button');
-        view.type = 'button'; view.className = 'btn-sm btn-success'; view.textContent = 'View';
-        view.addEventListener('click', () => viewFormula(fm.id));
-        const edit = document.createElement('button');
-        edit.type = 'button'; edit.className = 'btn-sm btn-info'; edit.textContent = 'Edit';
-        edit.addEventListener('click', () => editFormula(fm.id));
-        const del = document.createElement('button');
-        del.type = 'button'; del.className = 'btn-sm btn-danger'; del.textContent = 'Delete';
-        del.addEventListener('click', () => deleteFormula(fm.id));
-        tr.children[4].appendChild(view);
-        tr.children[4].appendChild(document.createTextNode(' '));
-        tr.children[4].appendChild(edit);
-        tr.children[4].appendChild(document.createTextNode(' '));
-        tr.children[4].appendChild(del);
+        const act = tr.children[4];
+        act.appendChild(mk('btn-success', 'View', () => viewFormula(fm.id)));
+        act.appendChild(document.createTextNode(' '));
+        if (fm.is_archived) {
+            act.appendChild(mk('btn-info', 'Restore', () => setFormulaArchived(fm.id, false)));
+            act.appendChild(document.createTextNode(' '));
+            act.appendChild(mk('btn-danger', 'Delete', () => deleteFormula(fm.id)));
+        } else {
+            act.appendChild(mk('btn-info', 'Edit', () => editFormula(fm.id)));
+            act.appendChild(document.createTextNode(' '));
+            act.appendChild(mk('btn-info', 'Archive', () => setFormulaArchived(fm.id, true)));
+        }
         body.appendChild(tr);
     });
+}
+
+async function setFormulaArchived(id, archive) {
+    const fm = allFormulas.find(x => x.id === id);
+    if (!fm) return;
+    if (archive && !confirm('Archive "' + fm.name + '"? It disappears from production and the Lab but is kept, and you can restore it any time.')) return;
+    try {
+        const res = await fetch('/api/factory/formulas/' + id + (archive ? '/archive' : '/restore'), { method: 'POST', credentials: 'same-origin' });
+        if (res.status === 403) { alert('You do not have permission to archive formulas.'); return; }
+        if (!res.ok) { alert('Could not ' + (archive ? 'archive' : 'restore') + ' this formula.'); return; }
+        await loadSavedFormulas();
+    } catch (err) {
+        alert('Network problem. Check the list and try again.');
+    }
 }
 
 function openFormulaEditor(title) {
@@ -327,18 +358,18 @@ async function newFormula() {
 }
 
 async function editFormula(id) {
-    const fm = savedFormulas.find(x => x.id === id);
-    if (!fm) return;
+    const fm = allFormulas.find(x => x.id === id);
+    if (!fm || fm.is_archived) return;
     await loadFormulaCosts();
     editingFormulaId = id;
     openFormulaEditor('Edit formula');
     document.getElementById('formula-name').value = fm.name;
     document.getElementById('formula-notes').value = fm.notes || '';
-    fm.lines.forEach(l => addFormulaRow(l.ingredient_id, l.pct));
+    fm.lines.forEach(l => addFormulaRow(l.ingredient_id, l.pct, l.is_manual ? l.manual_cost : ''));
     updateFormulaTotals();
 }
 
-function addFormulaRow(ingredientId = null, pct = '') {
+function addFormulaRow(ingredientId = null, pct = '', manual = '') {
     const body = document.getElementById('formula-rows');
     const row = document.createElement('tr');
     row.dataset.formulaRow = '1';
@@ -359,7 +390,13 @@ function addFormulaRow(ingredientId = null, pct = '') {
     input.className = 'formula-pct'; input.placeholder = '%'; input.value = pct;
     input.addEventListener('input', updateFormulaTotals);
     c2.appendChild(input);
-    const c3 = document.createElement('td'); c3.className = 'formula-cost';
+    const c3 = document.createElement('td');
+    const costBox = document.createElement('input');
+    costBox.type = 'number'; costBox.min = '0'; costBox.step = '0.01'; costBox.className = 'formula-manual';
+    costBox.style.width = '90px'; costBox.value = manual;
+    costBox.title = 'Leave blank to use the live ingredient cost. Type a price to use your own cost for this formula only.';
+    costBox.addEventListener('input', updateFormulaTotals);
+    c3.appendChild(costBox);
     const c4 = document.createElement('td'); c4.className = 'formula-linecost';
     const c5 = document.createElement('td');
     const rm = document.createElement('button');
@@ -375,6 +412,7 @@ function readFormulaRows() {
     return Array.from(document.querySelectorAll('#formula-rows tr[data-formula-row]')).map(r => ({
         ingredient_id: Number(r.querySelector('.formula-ingredient').value),
         pct: Number(r.querySelector('.formula-pct').value) || 0,
+        manual: Number(r.querySelector('.formula-manual').value) || 0,
         row: r
     }));
 }
@@ -384,8 +422,11 @@ function updateFormulaTotals() {
     const total = rows.reduce((s, r) => s + r.pct, 0);
     let weighted = 0, unpriced = [];
     rows.forEach(r => {
-        const cost = Number(formulaCosts[String(r.ingredient_id)] || 0);
-        r.row.querySelector('.formula-cost').textContent = cost > 0 ? cost.toFixed(2) : 'no cost set';
+        const live = Number(formulaCosts[String(r.ingredient_id)] || 0);
+        const cost = r.manual > 0 ? r.manual : live;
+        const box = r.row.querySelector('.formula-manual');
+        box.placeholder = live > 0 ? 'auto ' + live.toFixed(2) : 'no cost set';
+        box.style.background = r.manual > 0 ? '#fff4d6' : '';
         r.row.querySelector('.formula-linecost').textContent = cost > 0 ? (cost * r.pct / 100).toFixed(2) : '-';
         if (cost <= 0 && r.pct > 0) unpriced.push(r.row.querySelector('.formula-ingredient').selectedOptions[0]?.textContent || '?');
         weighted += cost * r.pct;
@@ -409,7 +450,7 @@ function scaleFormulaTo100() {
 async function saveFormula() {
     if (savingFormula) return;
     const msg = document.getElementById('formula-message');
-    const lines = readFormulaRows().filter(r => r.pct > 0).map(r => ({ ingredient_id: r.ingredient_id, pct: r.pct }));
+    const lines = readFormulaRows().filter(r => r.pct > 0).map(r => ({ ingredient_id: r.ingredient_id, pct: r.pct, manual_cost: r.manual > 0 ? r.manual : null }));
     savingFormula = true;
     try {
         const res = await fetch('/api/factory/formulas', {
@@ -441,7 +482,7 @@ async function saveFormula() {
 }
 
 async function deleteFormula(id) {
-    const fm = savedFormulas.find(x => x.id === id);
+    const fm = allFormulas.find(x => x.id === id);
     if (!fm || !confirm('Delete formula "' + fm.name + '"? Past production batches are not affected.')) return;
     try {
         const res = await fetch('/api/factory/formulas/' + id, { method: 'DELETE', credentials: 'same-origin' });
@@ -648,7 +689,7 @@ async function commitFormulaImport() {
 
 let viewingFormulaId = null;
 function viewFormula(id) {
-    const fm = savedFormulas.find(x => x.id === id);
+    const fm = allFormulas.find(x => x.id === id);
     if (!fm) return;
     viewingFormulaId = id;
     document.getElementById('formula-viewer-title').textContent = fm.name;
@@ -662,14 +703,14 @@ function closeFormulaViewer() {
     document.getElementById('formula-viewer').style.display = 'none';
 }
 function renderFormulaViewer() {
-    const fm = savedFormulas.find(x => x.id === viewingFormulaId);
+    const fm = allFormulas.find(x => x.id === viewingFormulaId);
     if (!fm) return;
     const batch = Number(document.getElementById('formula-viewer-batch').value) || 0;
     const total = fm.lines.reduce((s, l) => s + Number(l.pct), 0) || 1;
     document.getElementById('formula-viewer-rows').innerHTML = fm.lines.map(l => {
         const c = Number(l.cost_per_kg) || 0;
         return '<tr><td>' + escHtml(l.ingredient_name) + '</td><td>' + Number(l.pct).toFixed(3) +
-            '</td><td>' + (batch * Number(l.pct) / total).toFixed(2) + '</td><td>' + (c > 0 ? c.toFixed(2) : 'no cost set') +
+            '</td><td>' + (batch * Number(l.pct) / total).toFixed(2) + '</td><td>' + (c > 0 ? c.toFixed(2) + (l.is_manual ? ' (manual)' : '') : 'no cost set') +
             '</td><td>' + (c > 0 ? (c * Number(l.pct) / total).toFixed(2) : '-') + '</td></tr>';
     }).join('');
     const note = (fm.unpriced && fm.unpriced.length) ? ' (incomplete: no cost for ' + fm.unpriced.join(', ') + ')' : '';

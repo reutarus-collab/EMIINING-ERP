@@ -422,6 +422,7 @@ class Oct12FeatureTests(unittest.TestCase):
     # ---- price list PDF ----------------------------------------------------------
     def test_price_list_pdf_has_prices_but_no_costs(self):
         db.session.add(ItemPrice(ingredient_id=self.item.id, pack_kg=70, price=2800))
+        self.item.is_favourite = True            # the price list is the starred items only
         db.session.commit()
         r = self.client_for(self.cashier_id).get('/api/price-list.pdf')
         self.assertEqual(r.status_code, 200)
