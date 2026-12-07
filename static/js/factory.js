@@ -102,6 +102,7 @@ async function submitProductionBatch() {
         planned_output_kg: document.getElementById('prod-planned-output').value,
         actual_output_kg: document.getElementById('prod-actual-output').value,
         loss_reason: document.getElementById('prod-loss-reason').value,
+        ...(document.getElementById('prod-conversion-cost')?.value !== '' && document.getElementById('prod-conversion-cost') ? {conversion_cost_per_kg: document.getElementById('prod-conversion-cost').value} : {}),
         location_id: window.activeLocationId || '',
         inputs
     };
@@ -159,7 +160,7 @@ async function loadProductionRuns() {
           <td>${run.total_input_kg.toFixed(2)}</td><td>${run.planned_output_kg.toFixed(2)}</td>
           <td>${run.actual_output_kg.toFixed(2)}</td><td>${run.output_variance_kg.toFixed(2)}</td>
           <td>${run.loss_kg.toFixed(2)}</td><td>${run.loss_pct.toFixed(2)}%</td><td>${run.loss_cost.toFixed(2)}</td>
-          <td>${escHtml(run.loss_reason)}</td><td>${run.total_input_cost.toFixed(2)}</td><td>${escHtml(run.created_at)}</td>
+          <td>${escHtml(run.loss_reason)}</td><td>${run.total_input_cost.toFixed(2)}${run.conversion_cost_total ? `<br><small>+ conversion ${run.conversion_cost_total.toFixed(2)}</small>` : ''}${run.output_cost_per_kg ? `<br><small>${run.output_cost_per_kg.toFixed(2)}/kg</small>` : ''}</td><td>${escHtml(run.created_at)}</td>
           <td><button type="button" class="btn-sm btn-info" onclick="toggleProductionLines('${escHtml(run.batch_no)}', this)">Inputs</button></td>
         </tr><tr id="prod-lines-${escHtml(run.batch_no)}" hidden><td colspan="13"></td></tr>`).join('') || '<tr><td colspan="13">No production batches recorded.</td></tr>';
     } catch (err) {

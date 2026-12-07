@@ -22,6 +22,7 @@
     /^\/api\/customers\/\d+\/add-debt$/,
     /^\/api\/till\/cash-movements$/,
     /^\/api\/pos\/orders\/\d+\/refund$/,
+    /^\/api\/pos\/orders\/\d+\/void$/,
     /^\/api\/inventory\/adjust$/,
     /^\/api\/inventory\/transfers$/,
     /^\/api\/inventory\/transfers\/\d+\/(receive|close-short)$/,

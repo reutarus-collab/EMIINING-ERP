@@ -32,6 +32,7 @@ function showTab(tabId) {
         'till-tab':['Till','Cashier sessions and drawer movements'],
         'report-tab':['Daily report','Daily sales, expenses and till reconciliation'],
         'insights-tab':['Insights','Product, customer and discount trends'],
+        'costs-tab':['Costs & repricing','Raw material price moves, margins, debtor ageing and outlet comparison'],
         'matrix-tab':['Formulation Lab','Feed formula design and nutrient analysis'],
         'factory-tab':['Factory','Production batches and milling'],
         'expenses-tab':['Expenses','Outlet costs and payment records'],

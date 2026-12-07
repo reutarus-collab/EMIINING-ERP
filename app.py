@@ -13,6 +13,7 @@ from routes.factory import factory_bp
 from routes.pos import pos_bp
 from routes.po import po_bp
 from routes.reports import reports_bp
+from routes.analytics import analytics_bp
 from routes.nutrition import nutrition_bp
 
 
@@ -58,6 +59,7 @@ def create_app(config=None):
     app.register_blueprint(pos_bp)
     app.register_blueprint(po_bp)
     app.register_blueprint(reports_bp)
+    app.register_blueprint(analytics_bp)
     app.register_blueprint(nutrition_bp)
     from routes.receipts import receipts_bp
     app.register_blueprint(receipts_bp)

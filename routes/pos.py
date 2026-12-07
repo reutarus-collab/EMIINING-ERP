@@ -17,6 +17,7 @@ from services.sales_rank import sales_rank
 from services.inventory import resolve_location, location_stock, stock_quantity, reserved_quantity, active_till, change_stock, receive_stock
 from routes.auth import roles_required, ALL_STAFF, SALES_FLOOR_STAFF
 from services import business_hours
+from services import receipt as rcpt
 
 pos_bp = Blueprint('pos_bp', __name__)
 
@@ -89,7 +90,8 @@ def top_items():
     since = datetime.utcnow() - timedelta(days=30)
     rows = (db.session.query(OrderLine.ingredient_id, OrderLine.unit_type, db.func.count(OrderLine.id).label('n'))
             .join(OrderHeader, OrderHeader.id == OrderLine.order_id)
-            .filter(OrderHeader.location_id == location.id, OrderHeader.created_at >= since)
+            .filter(OrderHeader.location_id == location.id, OrderHeader.created_at >= since,
+                    OrderHeader.status == 'COMPLETED')
             .group_by(OrderLine.ingredient_id, OrderLine.unit_type).all())
     best = {}      # ingredient -> [total sales count, usual unit_type, that unit's count]
     for ing_id, unit_type, n in rows:
@@ -235,6 +237,9 @@ def customer_debt_statement(customer_id):
         events.append(dict(date=e.created_at, kind='OLD DEBT', ref=e.reference, amount=e.amount, note=e.note, by=e.created_by))
     for o in OrderHeader.query.filter(OrderHeader.customer_id == cust.id, OrderHeader.credit_amount > 0).all():
         events.append(dict(date=o.created_at, kind='CREDIT SALE', ref=o.sale_id, amount=o.credit_amount, note='', by=''))
+        if o.status == 'VOIDED':
+            events.append(dict(date=o.voided_at or o.created_at, kind='SALE CANCELLED', ref=o.void_reference or o.sale_id,
+                               amount=-(o.credit_amount or 0.0), note=o.void_reason or '', by=o.voided_by or ''))
     for pmt in CustomerPayment.query.filter_by(customer_id=cust.id).all():
         events.append(dict(date=pmt.created_at, kind='REPAYMENT', ref=pmt.reference, amount=-pmt.amount, note=pmt.payment_method, by=pmt.created_by))
     events.sort(key=lambda x: x['date'] or datetime.min, reverse=True)
@@ -318,6 +323,11 @@ def _build_statement(cust, d_from=None, d_to=None):
         desc = 'Credit sale: ' + ', '.join(_fmt_item(i) for i in lines) if lines else 'Credit sale'
         raw.append(dict(at=o.created_at, kind='CREDIT SALE', ref=o.sale_id or '', debit=o.credit_amount or 0.0,
                         credit=0.0, desc=desc, by='', order_id=o.id))
+        if o.status == 'VOIDED':
+            raw.append(dict(at=o.voided_at or o.created_at, kind='SALE CANCELLED', ref=o.void_reference or (o.sale_id or ''),
+                            debit=0.0, credit=o.credit_amount or 0.0,
+                            desc='Sale %s cancelled: %s' % (o.sale_id or o.id, o.void_reason or 'entered in error'),
+                            by=o.voided_by or '', order_id=o.id))
     for p in CustomerPayment.query.filter_by(customer_id=cust.id).all():
         raw.append(dict(at=p.created_at, kind='REPAYMENT', ref=p.reference, debit=0.0, credit=p.amount or 0.0,
                         desc='Payment received (%s)' % (p.payment_method or '').title().replace('Mpesa', 'M-Pesa'),
@@ -762,6 +772,8 @@ def refund_sale(order_id):
         order = db.session.get(OrderHeader, order_id)
         if not order:
             return jsonify(status='error', message='Sale not found.'), 404
+        if order.status != 'COMPLETED':
+            raise ValueError('This sale was cancelled. It cannot be refunded.')
         location = resolve_location(order.location_id if g.user.role in ('admin', 'accountant') else None)
         if location.id != order.location_id:
             raise ValueError('This sale belongs to another outlet.')
@@ -848,6 +860,101 @@ def refund_sale(order_id):
     except Exception as exc:
         db.session.rollback()
         return error_response(exc)
+
+@pos_bp.route('/api/pos/orders/<int:order_id>/void', methods=['POST'])
+@roles_required('admin', 'accountant', 'sales')
+@idempotent('sale-void')
+def void_sale(order_id):
+    """Cancel a sale that was entered wrongly, credit sales included.
+
+    Everything the sale did is undone in one transaction: stock goes back at the cost it left at, the customer's
+    balance drops by the credit given, the original journal is reversed line for line, and the till loses the
+    cash it took. The sale stays on record with status VOIDED, who cancelled it and why.
+    Staff can cancel only their own sale while their till is still open. Admin and accountant can cancel any.
+    A sale that already has a refund cannot be cancelled; the refund history would no longer add up.
+    """
+    from services.models import GeneralLedgerEntry, TillSession
+    from services.ledger_service import post_gl_transaction
+    data = request.get_json(silent=True) or {}
+    try:
+        reason = str(data.get('reason') or '').strip()
+        if len(reason) < 4 or len(reason) > 200 or any(ch in reason for ch in '<>'):
+            raise ValueError('Enter a reason for cancelling this sale (4-200 characters).')
+        order = db.session.get(OrderHeader, order_id)
+        if not order:
+            return jsonify(status='error', message='Sale not found.'), 404
+        if order.status == 'VOIDED':
+            raise ValueError('This sale is already cancelled.')
+        if order.status != 'COMPLETED':
+            raise ValueError('Only a completed sale can be cancelled.')
+        owner = g.user.role in ('admin', 'accountant')
+        location = resolve_location(order.location_id if owner else None)
+        if location.id != order.location_id:
+            raise ValueError('This sale belongs to another outlet.')
+        if SalesRefund.query.filter_by(order_id=order.id).first():
+            raise ValueError('This sale already has a refund. Cancel is not possible; record the remaining return as a refund.')
+
+        till = (TillSession.query.filter_by(id=order.till_session_id).with_for_update().first()
+                if order.till_session_id else None)
+        till_open = bool(till and till.status == 'OPEN')
+        if not owner:
+            if not till_open or till.cashier_name != g.user.username:
+                raise ValueError('You can only cancel your own sale while your till is still open. Ask an admin.')
+            if order.created_at and datetime.utcnow() - order.created_at > timedelta(hours=24):
+                raise ValueError('This sale is more than 24 hours old. Ask an admin to cancel it.')
+
+        splits = PaymentSplit.query.filter_by(order_id=order.id).all()
+        cash_tendered = sum(p.amount or 0.0 for p in splits if p.payment_method == 'CASH')
+        net_cash = round(cash_tendered - min(order.change_due or 0.0, cash_tendered), 2)
+        if till_open and net_cash > (till.expected_cash or 0.0) + 0.001:
+            raise ValueError('The till holds less cash than this sale took in. Record the cash movement first or ask an admin.')
+
+        original = GeneralLedgerEntry.query.filter_by(transaction_ref=order.sale_id, source_type='POS').all()
+        if not original:
+            raise ValueError('No accounting entry was found for this sale, so it cannot be reversed safely. Ask an admin.')
+
+        ref = 'VOID-' + uuid.uuid4().hex[:8].upper()
+        legs = [(e.account_code, e.credit or 0.0, e.debit or 0.0) for e in original]
+        post_gl_transaction(ref, legs, 'SALE_VOID', order.id, skip_zero=True)
+
+        restocked = 0.0
+        for line in OrderLine.query.filter_by(order_id=order.id).all():
+            ingredient = db.session.get(FeedIngredient, line.ingredient_id)
+            if not ingredient or ingredient.category == 'Milling Service':
+                continue
+            kg = rcpt.line_kg(line)
+            if kg <= 0:
+                continue
+            cost = line.unit_cost_per_kg or location_stock(location.id, ingredient.id).unit_cost_per_kg or 0.0
+            receive_stock(location.id, ingredient, kg, cost, 'SALE_VOID', ref,
+                          'Cancelled sale %s' % (order.sale_id or order.id))
+            restocked += kg
+
+        credit_reversed = 0.0
+        if (order.credit_amount or 0.0) > 0 and order.customer_id:
+            customer = Customer.query.filter_by(id=order.customer_id).with_for_update().first()
+            if customer:
+                credit_reversed = round(order.credit_amount, 2)
+                customer.current_balance = round((customer.current_balance or 0.0) - credit_reversed, 2)
+
+        if till_open and net_cash:
+            till.expected_cash = round((till.expected_cash or 0.0) - net_cash, 2)
+
+        order.status = 'VOIDED'
+        order.voided_at = datetime.utcnow()
+        order.voided_by = g.user.username
+        order.void_reason = reason
+        order.void_reference = ref
+        db.session.commit()
+        return jsonify(status='success', reference=ref, sale_id=order.sale_id,
+                       restocked_kg=round(restocked, 3), credit_reversed=credit_reversed,
+                       cash_taken_from_till=net_cash if till_open else 0.0,
+                       till_closed_note=None if (till_open or not net_cash) else
+                       'That till was already closed. The cash reversal is in the books but not in the closed till count.'), 200
+    except Exception as exc:
+        db.session.rollback()
+        return error_response(exc)
+
 
 @pos_bp.route('/api/inventory/adjust', methods=['POST'])
 @roles_required('admin', 'warehouse')
@@ -1162,6 +1269,7 @@ def get_sales_history():
         out.append({
             'order_id': o.id,
             'sale_id': o.sale_id, 'created_at': o.created_at.strftime('%Y-%m-%d %H:%M:%S'),
+            'status': o.status, 'void_reason': o.void_reason or '', 'voided_by': o.voided_by or '',
             'customer_name': cust.name if cust else 'Walk-In Cash Customer',
             'total_amount': o.total_amount, 'paid_amount': o.paid_amount, 'credit_amount': o.credit_amount,
             'payments': [{'method': p.payment_method, 'amount': p.amount} for p in splits],

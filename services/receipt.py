@@ -215,7 +215,7 @@ def statement_pdf(customer, days=None):
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
     from datetime import datetime
     since = datetime.utcnow() - timedelta(days=days) if days else None
-    q = OrderHeader.query.filter(OrderHeader.customer_id == customer.id)
+    q = OrderHeader.query.filter(OrderHeader.customer_id == customer.id, OrderHeader.status == 'COMPLETED')
     if since:
         q = q.filter(OrderHeader.created_at >= since)
     orders = q.order_by(OrderHeader.created_at).all()

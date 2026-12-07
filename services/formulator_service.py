@@ -79,6 +79,8 @@ def solve_feed_formulation(species_stage, target_batch_kg=1000.0,
         stock = stocks.get(ingredient.id)
         outlet_cost = stock.unit_cost_per_kg if stock else None
         cost = float(outlet_cost if outlet_cost and outlet_cost > 0 else ingredient.cost_per_kg or 0.0)
+        if (ingredient.category or '').startswith('Raw') and (getattr(ingredient, 'manual_cost_per_kg', None) or 0) > 0:
+            cost = float(ingredient.manual_cost_per_kg)
         protein = float(ingredient.crude_protein_pct or 0.0)
         energy = float(ingredient.metabolizable_energy_mcal or 0.0)
         fibre = float(ingredient.crude_fiber_pct or 0.0)

@@ -1071,7 +1071,8 @@ async function loadSalesHistory(append) {
   if (history.length === 0 && !append) { tbody.innerHTML = '<tr><td colspan="9">No sales match this filter.</td></tr>'; return; }
   const rowsHtml = history.map(s => {
     const refundDetails = (s.refunds || []).map(r => `<small>${escHtml(r.reference)} · ${escHtml(payLabel(r.payment_method))} KSh ${Number(r.amount).toFixed(2)} · ${escHtml(r.reason)} · ${escHtml(r.created_by)}</small>`).join('<br>');
-    return `<tr><td><small>${escHtml(s.created_at)}</small></td><td><b>${escHtml(s.sale_id)}</b></td><td>${escHtml(s.customer_name)}</td><td><b>KSh ${Number(s.total_amount).toFixed(2)}</b></td><td>KSh ${Number(s.paid_amount).toFixed(2)}</td><td>${s.credit_amount > 0 ? '<span style="color:#dc3545; font-weight:bold;">KSh '+Number(s.credit_amount).toFixed(2)+'</span>' : 'KSh 0.00'}</td><td><small>${(s.payments || []).map(p => `${escHtml(p.method)}: KSh${Number(p.amount).toFixed(2)}`).join(', ') || 'CASH'}</small></td><td>KSh ${Number(s.refunded_amount || 0).toFixed(2)}${refundDetails ? '<br>' + refundDetails : ''}</td><td style="white-space:nowrap"><button class="btn-sm btn-info" onclick="showSaleReceipt(${s.order_id})">Receipt</button> <button class="btn-sm btn-warning" onclick="refundSale(${s.order_id}, ${Number(s.refundable_amount || 0)})" ${Number(s.refundable_amount || 0) <= 0 ? 'disabled' : ''}>Refund</button></td></tr>`;
+    const voided = s.status === 'VOIDED';
+    return `<tr${voided ? ' style="opacity:.55;text-decoration:line-through"' : ''}><td><small>${escHtml(s.created_at)}</small></td><td><b>${escHtml(s.sale_id)}</b>${voided ? `<br><small style="text-decoration:none;display:inline-block;color:#b00">CANCELLED: ${escHtml(s.void_reason)} (${escHtml(s.voided_by)})</small>` : ''}</td><td>${escHtml(s.customer_name)}</td><td><b>KSh ${Number(s.total_amount).toFixed(2)}</b></td><td>KSh ${Number(s.paid_amount).toFixed(2)}</td><td>${s.credit_amount > 0 ? '<span style="color:#dc3545; font-weight:bold;">KSh '+Number(s.credit_amount).toFixed(2)+'</span>' : 'KSh 0.00'}</td><td><small>${(s.payments || []).map(p => `${escHtml(p.method)}: KSh${Number(p.amount).toFixed(2)}`).join(', ') || 'CASH'}</small></td><td>KSh ${Number(s.refunded_amount || 0).toFixed(2)}${refundDetails ? '<br>' + refundDetails : ''}</td><td style="white-space:nowrap"><button class="btn-sm btn-info" onclick="showSaleReceipt(${s.order_id})">Receipt</button> <button class="btn-sm btn-warning" onclick="refundSale(${s.order_id}, ${Number(s.refundable_amount || 0)})" ${(Number(s.refundable_amount || 0) <= 0 || voided) ? 'disabled' : ''}>Refund</button>${voided ? '' : ` <button class="btn-sm btn-danger" onclick="voidSale(${s.order_id})" ${(s.refunds || []).length ? 'disabled title="This sale has a refund"' : ''}>Cancel sale</button>`}</td></tr>`;
   });
   tbody.insertAdjacentHTML('beforeend', rowsHtml.join(''));
   if (res.headers.get('X-Has-More') === '1' && salesOffset < 20000) return loadSalesHistory(true);
@@ -1111,6 +1112,21 @@ function showSaleReceipt(orderId) {
     w.document.write(`<html><head><style>body{font-family:monospace;width:300px;margin:0 auto;padding:20px}h3,p{text-align:center;margin:5px 0}hr{border-top:1px dashed #000;margin:10px 0}.r-row{display:flex;justify-content:space-between;margin-bottom:4px}</style></head><body>${saleReceiptHtml(s)}</body></html>`);
     w.document.close(); w.focus(); w.print(); w.close();
   };
+}
+async function voidSale(orderId) {
+  const sale = salesHistoryByOrder[orderId];
+  if (!sale) return alert('Refresh the list and try again.');
+  const credit = Number(sale.credit_amount || 0);
+  const warn = `Cancel sale ${sale.sale_id} (KSh ${Number(sale.total_amount).toFixed(2)}) for ${sale.customer_name}?\n\n` +
+    'Stock goes back, the books are reversed and ' + (credit > 0 ? `the customer's debt drops by KSh ${credit.toFixed(2)}` : 'the till cash is taken back') + '.\nUse this only for a sale entered by mistake. For a customer returning goods, use Refund.';
+  if (!confirm(warn)) return;
+  const reason = (prompt('Why is this sale being cancelled? (min 4 characters)') || '').trim();
+  if (reason.length < 4) return alert('A reason is required.');
+  const r = await fetch(`/api/pos/orders/${orderId}/void`, {method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'}, body:JSON.stringify({reason})});
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) return alert(d.message || 'Could not cancel the sale.');
+  alert(`Sale cancelled (${d.reference}). ${Number(d.restocked_kg || 0).toFixed(2)} kg back in stock.` + (d.credit_reversed ? ` Customer debt reduced by KSh ${Number(d.credit_reversed).toFixed(2)}.` : '') + (d.till_closed_note ? '\n' + d.till_closed_note : ''));
+  await loadSalesHistory();
 }
 async function refundSale(orderId, refundable) {
   if (refundable <= 0) return alert('No paid amount remains available to refund.');

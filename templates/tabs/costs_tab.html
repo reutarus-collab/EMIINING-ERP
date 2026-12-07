@@ -1,0 +1,85 @@
+<div id="costs-tab" class="tab-content">
+  <h3>Costs &amp; repricing (admin / accountant)</h3>
+  <div class="card"><h4>1. Price alerts: what each feed costs to make today</h4>
+    <p style="font-size:.9rem;color:#555">Cost uses today's replacement prices (your manual cost, else the last receipt, else stock average), batch loss and conversion cost. Target margin <b id="cs-target">15</b>%.</p>
+    <div id="cs-reprice" style="overflow-x:auto">Loading...</div></div>
+  <div class="card"><h4>2. Raw material prices rising</h4><div id="cs-rising" style="overflow-x:auto"></div></div>
+  <div class="card"><h4>3. Manual cost per kg</h4>
+    <p style="font-size:.9rem;color:#555">Raw material: the replacement cost used in the Formulation Lab and price alerts (stock value and books are not changed). Finished feed: default conversion cost per kg added at production.</p>
+    <div id="cs-board" style="overflow-x:auto"></div><div id="cs-board-msg" role="status"></div></div>
+  <div class="card"><h4>4. Who owes us, and for how long</h4><div id="cs-aging" style="overflow-x:auto"></div></div>
+  <div class="card"><h4>5. Outlets compared <select id="cs-days" onchange="loadCostsTab()"><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option></select></h4>
+    <div id="cs-outlets" style="overflow-x:auto"></div><div id="cs-period" style="margin-top:8px;font-size:.9rem"></div></div>
+</div>
+<script>
+const csEsc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const csK = (n, d) => n == null ? '-' : Number(n).toLocaleString('en-KE', {minimumFractionDigits: d || 0, maximumFractionDigits: d || 0});
+const csPct = n => n == null ? '-' : (n > 0 ? '+' : '') + n + '%';
+async function csGet(url) {
+  const r = await fetch(url, {credentials: 'same-origin'}); const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.message || ('HTTP ' + r.status)); return d;
+}
+const csTable = (head, rows) => rows.length ? '<table class="data-table"><thead><tr>' + head.map(h => '<th>' + h + '</th>').join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody></table>' : '<p>Nothing to show.</p>';
+const csStatus = {RAISE_PRICE: ['RAISE PRICE', '#b02a37'], COST_RISING: ['Cost rising', '#b26a00'], OK: ['OK', '#198754'], NO_PRICE: ['No price set', '#b02a37'], INCOMPLETE: ['Missing costs', '#b26a00']};
+async function loadCostsTab() {
+  const days = document.getElementById('cs-days').value;
+  const jobs = [
+    ['cs-reprice', async () => {
+      const d = await csGet('/api/reports/repricing');
+      document.getElementById('cs-target').textContent = d.target_margin_pct;
+      const rows = d.products.map(p => {
+        const st = csStatus[p.status] || [p.status, '#333'];
+        const packs = p.packs.map(k => `${k.pack_kg}kg: ${csK(k.current_price)} → <b>${csK(k.suggested_price)}</b>`).join('<br>');
+        const why = p.unpriced_ingredients.length ? 'No cost for: ' + csEsc(p.unpriced_ingredients.join(', ')) :
+          p.drivers.slice(0, 2).map(x => `${csEsc(x.ingredient)} ${x.effect_on_feed_per_kg >= 0 ? '+' : ''}${x.effect_on_feed_per_kg}/kg`).join('<br>');
+        return `<tr><td><b>${csEsc(p.product)}</b><br><small>${csEsc(p.formula)}</small></td><td style="color:${st[1]};font-weight:600">${st[0]}</td>
+          <td>${csK(p.cost_per_kg_now, 2)}<br><small>booked ${csK(p.booked_cost_per_kg, 2)} (${csPct(p.cost_change_vs_booked_pct)})</small></td>
+          <td>${csK(p.price_per_kg, 2)}</td><td>${p.margin_now_pct == null ? '-' : p.margin_now_pct + '%'}</td>
+          <td><b>${p.suggested_price_per_kg == null ? '-' : csK(p.suggested_price_per_kg, 2)}</b></td><td><small>${packs || '-'}</small></td><td><small>${why}</small></td></tr>`;
+      });
+      document.getElementById('cs-reprice').innerHTML =
+        (d.needs_action ? `<p style="color:#b02a37"><b>${d.needs_action} feed(s) need a price decision.</b></p>` : '<p style="color:#198754">No feed is below target margin.</p>') +
+        csTable(['Feed', 'Status', 'Cost/kg now', 'Price/kg', 'Margin', 'Suggested/kg', 'Bags (now → suggested)', 'What moved'], rows) +
+        (d.formulas_without_output_item.length ? `<p><small>Formulas with no finished item yet (produce one batch, or name the finished item the same as the formula): ${csEsc(d.formulas_without_output_item.join(', '))}</small></p>` : '');
+      document.getElementById('cs-rising').innerHTML = csTable(['Ingredient', 'Previous', 'Last receipt', 'Change', 'Used in'],
+        d.rising_ingredients.map(i => `<tr><td>${csEsc(i.name)}</td><td>${csK(i.previous_receipt_cost, 2)}</td><td>${csK(i.last_receipt_cost, 2)}<br><small>${csEsc(i.last_receipt_date)}</small></td>
+          <td style="color:#b02a37"><b>${csPct(i.change_vs_previous_pct)}</b></td><td><small>${i.used_in.map(u => csEsc(u.formula) + ' ' + u.inclusion_pct + '%').join('<br>')}</small></td></tr>`));
+    }],
+    ['cs-board', async () => {
+      const d = await csGet('/api/reports/cost-board');
+      document.getElementById('cs-board').innerHTML = csTable(['Item', 'Stock cost', 'Last receipt', 'Manual cost/kg', ''],
+        d.items.filter(i => /^Raw|Finished/.test(i.category)).map(i => `<tr><td>${csEsc(i.name)}<br><small>${csEsc(i.category)}${i.manual_note ? ' · ' + csEsc(i.manual_note) : ''}</small></td>
+          <td>${csK(i.stock_cost, 2)}</td><td>${csK(i.last_receipt_cost, 2)}</td>
+          <td><input type="number" min="0" step="0.01" id="cs-man-${i.id}" value="${i.manual_cost == null ? '' : i.manual_cost}" style="width:90px;padding:6px" placeholder="none"></td>
+          <td><button class="btn-sm btn-primary" onclick="saveManualCost(${i.id})">Save</button></td></tr>`));
+    }],
+    ['cs-aging', async () => {
+      const d = await csGet('/api/reports/debtor-aging'); const t = d.totals;
+      document.getElementById('cs-aging').innerHTML = `<p>Total owed <b>KSh ${csK(d.total_owed)}</b> · over 60 days: <b style="color:#b02a37">${d.over_60_pct}%</b></p>` +
+        csTable(['Customer', 'Phone', 'Owes', '0-30', '31-60', '61-90', '90+', 'Not itemised', 'Oldest', 'Last paid'],
+          d.rows.map(r => `<tr><td>${csEsc(r.name)}<br><small>${csEsc(r.outlet)}</small></td><td>${csEsc(r.phone)}</td><td><b>${csK(r.balance)}</b></td>
+            <td>${csK(r.buckets['0-30'])}</td><td>${csK(r.buckets['31-60'])}</td><td>${csK(r.buckets['61-90'])}</td><td style="color:#b02a37">${csK(r.buckets['90+'])}</td>
+            <td>${csK(r.unitemised)}</td><td>${r.oldest_days == null ? '-' : r.oldest_days + ' d'}</td><td>${csEsc(r.last_payment || '-')}</td></tr>`).concat(
+            [`<tr style="font-weight:600"><td colspan="3">Total</td><td>${csK(t['0-30'])}</td><td>${csK(t['31-60'])}</td><td>${csK(t['61-90'])}</td><td>${csK(t['90+'])}</td><td>${csK(t.unitemised)}</td><td></td><td></td></tr>`]));
+    }],
+    ['cs-outlets', async () => {
+      const d = await csGet('/api/reports/outlet-comparison?days=' + days);
+      document.getElementById('cs-outlets').innerHTML = csTable(['Outlet', 'Net sales', 'vs before', 'Gross profit', 'Margin', 'kg sold', 'Credit share', 'Stock value', 'Transfer shortfall'],
+        d.outlets.map(o => `<tr><td>${csEsc(o.outlet)}</td><td>${csK(o.net_sales)}</td><td>${csPct(o.net_sales_change_pct)}</td><td>${csK(o.gross_profit)}</td>
+          <td>${o.margin_pct == null ? '-' : o.margin_pct + '%'}</td><td>${csK(o.kg_sold)}</td><td>${o.credit_share_pct == null ? '-' : o.credit_share_pct + '%'}</td>
+          <td>${csK(o.stock_value)}</td><td>${o.transfer_shortfall_kg ? csK(o.transfer_shortfall_kg, 1) + ' kg (' + csK(o.transfer_shortfall_value) + ')' : '-'}</td></tr>`));
+      const p = await csGet('/api/reports/period-compare');
+      document.getElementById('cs-period').innerHTML = `Net sales this week <b>${csK(p.this_week.net_sales)}</b> (${csPct(p.week_change_pct.net_sales)} vs same days last week) · this month <b>${csK(p.this_month.net_sales)}</b> (${csPct(p.month_change_pct.net_sales)} vs same days last month)`;
+    }]
+  ];
+  await Promise.all(jobs.map(async ([id, fn]) => { try { await fn(); } catch (e) { const el = document.getElementById(id); if (el) el.innerHTML = '<span style="color:#b00">' + csEsc(e.message) + '</span>'; } }));
+}
+async function saveManualCost(id) {
+  const v = document.getElementById('cs-man-' + id).value, msg = document.getElementById('cs-board-msg');
+  const r = await fetch('/api/factory/items/' + id + '/manual-cost', {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({cost_per_kg: v === '' ? null : v})});
+  const d = await r.json().catch(() => ({}));
+  msg.innerHTML = r.ok ? '<span style="color:green">Saved.</span>' : '<span style="color:red">' + csEsc(d.message || 'Could not save.') + '</span>';
+  if (r.ok) loadCostsTab();
+}
+</script>

@@ -17,6 +17,7 @@ from services.models import (
 )
 from services.inventory import resolve_location, location_stock, change_stock, receive_stock
 
+MAX_CONVERSION_COST_PER_KG = 200.0   # KSh per kg of finished feed; anything above is almost certainly a typo
 factory_bp = Blueprint('factory', __name__)
 
 
@@ -313,6 +314,20 @@ def record_production_run():
         if loss_kg > 0.01 and not loss_reason:
             raise ValueError('Enter a reason for the batch loss.')
 
+        # Conversion cost per kg of finished feed (labour, power, pelleting, bags). A figure typed on the batch wins;
+        # otherwise the finished item's default manual cost is used; otherwise nothing is added.
+        raw_rate = data.get('conversion_cost_per_kg')
+        if raw_rate not in (None, ''):
+            conversion_rate = _positive_number(raw_rate, 'Conversion cost per kg', allow_zero=True)
+            if conversion_rate > MAX_CONVERSION_COST_PER_KG:
+                raise ValueError('Conversion cost per kg looks too high (limit KSh %g). Check the figure.' % MAX_CONVERSION_COST_PER_KG)
+            conversion_source = 'MANUAL'
+        elif (output_item.manual_cost_per_kg or 0.0) > 0:
+            conversion_rate, conversion_source = float(output_item.manual_cost_per_kg), 'ITEM_DEFAULT'
+        else:
+            conversion_rate, conversion_source = 0.0, 'NONE'
+        conversion_total = round(conversion_rate * actual_output, 2)
+
         batch_no = f'BATCH-{uuid.uuid4().hex[:10].upper()}'
         run = ProductionRun(
             batch_no=batch_no,
@@ -332,6 +347,9 @@ def record_production_run():
             gate_reasons=gate_reasons,
             override_by=override_by,
             override_reason=override_reason,
+            conversion_cost_per_kg=conversion_rate,
+            conversion_cost_total=conversion_total,
+            conversion_cost_source=conversion_source,
         )
         db.session.add(run)
         db.session.flush()
@@ -355,14 +373,19 @@ def record_production_run():
 
         input_cost = round(input_cost, 2)
         loss_cost = round(input_cost * loss_kg / input_total, 2) if input_total else 0.0
-        output_cost = round(input_cost - loss_cost, 2)
+        # Finished feed carries the ingredients that survived plus the conversion cost of making it.
+        output_cost = round(input_cost - loss_cost + conversion_total, 2)
         receive_stock(location.id, output_item, actual_output, output_cost / actual_output,
                       'PRODUCTION_OUTPUT', batch_no)
         run.total_input_cost = input_cost
         run.loss_cost = loss_cost
+        run.output_cost_per_kg = round(output_cost / actual_output, 4)
         from services.ledger_service import post_gl_transaction
-        # Finished goods in + production loss = raw materials out. Zero-cost batches post nothing.
-        post_gl_transaction(batch_no, [('1200', output_cost, 0.0), ('5100', loss_cost, 0.0), ('1200', 0.0, input_cost)],
+        # Finished goods in + production loss = raw materials out + conversion cost absorbed.
+        # 5380 is a credit-balance expense account: the real bills (wages, power) are booked as expenses when paid;
+        # this credit moves their share into the stock cost so margins are not overstated. Zero legs are skipped.
+        post_gl_transaction(batch_no, [('1200', output_cost, 0.0), ('5100', loss_cost, 0.0),
+                                       ('1200', 0.0, input_cost), ('5380', 0.0, conversion_total)],
                             'PRODUCTION', run.id, skip_zero=True)
         db.session.commit()
     except (TypeError, ValueError) as exc:
@@ -381,8 +404,40 @@ def record_production_run():
         loss_pct=round(loss_pct, 2),
         yield_gain_kg=round(max(0.0, actual_output - input_total), 2),
         total_input_cost=round(input_cost, 2),
+        conversion_cost_per_kg=round(conversion_rate, 4),
+        conversion_cost_total=conversion_total,
+        output_cost_per_kg=round(output_cost / actual_output, 4),
         gate_status=gate_status,
     )
+
+
+@factory_bp.route('/api/factory/items/<int:item_id>/manual-cost', methods=['POST'])
+@roles_required('admin')
+def set_manual_cost(item_id):
+    """Set or clear an item's manual cost per kg. Raw material: the replacement cost used for formula costing and
+    repricing alerts. Finished feed: the default conversion cost per kg added at production.
+    It never touches stock valuation or the ledger. Send cost_per_kg null (or empty) to clear it."""
+    data = request.get_json(silent=True) or {}
+    item = db.session.get(FeedIngredient, item_id)
+    if not item:
+        return jsonify(status='error', message='Item not found.'), 404
+    raw = data.get('cost_per_kg')
+    note = str(data.get('note') or '').strip()[:200]
+    if any(ch in note for ch in '<>'):
+        return jsonify(status='error', message='Invalid note.'), 400
+    try:
+        if raw in (None, ''):
+            item.manual_cost_per_kg, item.manual_cost_note, item.manual_cost_set_at = None, None, None
+        else:
+            value = _positive_number(raw, 'Manual cost per kg')
+            if value > (MAX_CONVERSION_COST_PER_KG if item.category == 'Finished Feed' else 10000):
+                raise ValueError('That cost per kg looks too high. Check the figure.')
+            item.manual_cost_per_kg, item.manual_cost_note, item.manual_cost_set_at = value, note or None, datetime.utcnow()
+        db.session.commit()
+    except ValueError as exc:
+        db.session.rollback()
+        return error_response(exc)
+    return jsonify(status='success', id=item.id, name=item.name, manual_cost_per_kg=item.manual_cost_per_kg)
 
 
 @factory_bp.route('/api/factory/production-runs', methods=['GET'])
@@ -407,6 +462,11 @@ def production_run_history():
         'loss_reason': run.loss_reason or '',
         'total_input_cost': round(run.total_input_cost, 2),
         'loss_cost': round(run.loss_cost, 2),
+        'conversion_cost_per_kg': round(run.conversion_cost_per_kg or 0.0, 4),
+        'conversion_cost_total': round(run.conversion_cost_total or 0.0, 2),
+        'conversion_cost_source': run.conversion_cost_source or '',
+        'output_cost_per_kg': round(run.output_cost_per_kg, 4) if run.output_cost_per_kg is not None else (
+            round(((run.total_input_cost or 0.0) - (run.loss_cost or 0.0)) / run.actual_output_kg, 4) if run.actual_output_kg else None),
         'created_by': run.created_by or '',
         'created_at': run.created_at.strftime('%Y-%m-%d %H:%M') if run.created_at else '',
         'gate_status': run.gate_status or '',
@@ -457,6 +517,8 @@ def _current_costs(ids=None):
     for i in items:
         st = stocks.get(i.id)
         cost = st.unit_cost_per_kg if st and (st.unit_cost_per_kg or 0) > 0 else (i.cost_per_kg or 0.0)
+        if (i.category or '').startswith('Raw') and (i.manual_cost_per_kg or 0) > 0:
+            cost = i.manual_cost_per_kg      # admin-set replacement cost beats the stock average for formula costing
         out[i.id] = float(cost or 0.0)
     return out
 

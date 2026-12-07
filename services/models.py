@@ -30,6 +30,11 @@ class FeedIngredient(db.Model):
     max_inclusion_pct = db.Column(db.Float, nullable=False, default=100.0)
     # False = hidden from Stock and POS only. Formulation, purchasing and rations still use the item.
     is_active = db.Column(db.Boolean, nullable=False, default=True)
+    # Manual cost per kg set by an admin. Raw material: replacement cost for formula costing and repricing alerts
+    # (never changes stock valuation or the ledger). Finished feed: default conversion cost per kg at production.
+    manual_cost_per_kg = db.Column(db.Float)
+    manual_cost_note = db.Column(db.String(200))
+    manual_cost_set_at = db.Column(db.DateTime)
     # Admin-starred "favourite" items. The customer price list PDF contains ONLY these.
     is_favourite = db.Column(db.Boolean, nullable=False, default=False)
 
@@ -156,6 +161,10 @@ class OrderHeader(db.Model):
     discount_approver = db.Column(db.String(100))
     balance_after = db.Column(db.Float)                    # customer's balance owed straight after this sale
     offline_sold_at = db.Column(db.DateTime)               # when the cashier rang it up on a disconnected phone (UTC); books still post at sync time
+    voided_at = db.Column(db.DateTime)                     # set when a wrong sale is cancelled (status becomes VOIDED)
+    voided_by = db.Column(db.String(50))
+    void_reason = db.Column(db.String(200))
+    void_reference = db.Column(db.String(30))
 
 class OrderLine(db.Model):
     __tablename__ = 'order_lines'
@@ -403,6 +412,11 @@ class ProductionRun(db.Model):
     gate_reasons = db.Column(db.Text)            # why the check failed at the moment of release
     override_by = db.Column(db.String(50))
     override_reason = db.Column(db.String(200))
+    # Conversion cost: labour, power, pelleting, packaging. Absorbed into the finished feed's stock cost.
+    conversion_cost_per_kg = db.Column(db.Float, nullable=False, default=0.0)
+    conversion_cost_total = db.Column(db.Float, nullable=False, default=0.0)
+    conversion_cost_source = db.Column(db.String(20))     # MANUAL, ITEM_DEFAULT or NONE
+    output_cost_per_kg = db.Column(db.Float)              # full cost per kg of the finished feed from this batch
 
 class ProductionRunLine(db.Model):
     __tablename__ = 'production_run_lines'
@@ -668,3 +682,24 @@ class RequirementLine(db.Model):
     required = db.Column(db.Boolean, nullable=False, default=True)   # False = advisory only
     enabled = db.Column(db.Boolean, nullable=False, default=True)
     sort = db.Column(db.Integer, nullable=False, default=0)
+
+
+class DailySummary(db.Model):
+    """One row per outlet per Nairobi day. A cache rebuilt by scripts/build_daily_summary.py."""
+    __tablename__ = 'daily_summaries'
+    id = db.Column(db.Integer, primary_key=True)
+    day = db.Column(db.Date, nullable=False)
+    location_id = db.Column(db.Integer, db.ForeignKey('locations.id'), nullable=False)
+    orders = db.Column(db.Integer, nullable=False, default=0)
+    kg_sold = db.Column(db.Float, nullable=False, default=0.0)
+    gross_sales = db.Column(db.Float, nullable=False, default=0.0)
+    discounts = db.Column(db.Float, nullable=False, default=0.0)
+    net_sales = db.Column(db.Float, nullable=False, default=0.0)
+    cogs = db.Column(db.Float, nullable=False, default=0.0)
+    gross_profit = db.Column(db.Float, nullable=False, default=0.0)
+    credit_issued = db.Column(db.Float, nullable=False, default=0.0)
+    refunds = db.Column(db.Float, nullable=False, default=0.0)
+    voided_orders = db.Column(db.Integer, nullable=False, default=0)
+    voided_value = db.Column(db.Float, nullable=False, default=0.0)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow)
+    __table_args__ = (db.UniqueConstraint('day', 'location_id', name='uq_daily_summary_day_loc'),)

@@ -75,6 +75,13 @@ def _migrate_location_schema():
         'saved_formulas': {'is_archived': 'BOOLEAN NOT NULL DEFAULT 0', 'archived_at': 'DATETIME'},
         'saved_formula_lines': {'manual_cost': 'FLOAT'},
     }
+    additions.setdefault('order_headers', {}).update({'voided_at': 'DATETIME', 'voided_by': 'VARCHAR(50)',
+                                                      'void_reason': 'VARCHAR(200)', 'void_reference': 'VARCHAR(30)'})
+    additions.setdefault('production_runs', {}).update({'conversion_cost_per_kg': 'FLOAT NOT NULL DEFAULT 0',
+                                                        'conversion_cost_total': 'FLOAT NOT NULL DEFAULT 0',
+                                                        'conversion_cost_source': 'VARCHAR(20)', 'output_cost_per_kg': 'FLOAT'})
+    additions.setdefault('feed_ingredients', {}).update({'manual_cost_per_kg': 'FLOAT', 'manual_cost_note': 'VARCHAR(200)',
+                                                         'manual_cost_set_at': 'DATETIME'})
     if db.engine.dialect.name != 'sqlite':
         additions['till_sessions']['opened_at'] = 'TIMESTAMP'
         additions['till_sessions']['closed_at'] = 'TIMESTAMP'
@@ -216,6 +223,7 @@ def _migrate_location_schema():
                                  ('5350', 'Operating Supplies Expense', 'EXPENSE'),
                                  ('5360', 'Payment Channel Fees (M-Pesa/Bank)', 'EXPENSE'),
                                  ('5370', 'Electricity Absorbed into Stock (milling)', 'EXPENSE'),
+                                 ('5380', 'Production Cost Absorbed into Stock', 'EXPENSE'),
                                  ('5390', 'Other Operating Expense', 'EXPENSE')):
         if not Account.query.filter_by(account_code=code).first():
             db.session.add(Account(account_code=code, name=name, category=category))

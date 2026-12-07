@@ -1,28 +1,52 @@
 <div id="payables-tab" class="tab-content">
   <div class="card">
-    <h3>Supplier Payables (admin / accountant)</h3>
-    <p>Total owed to suppliers: <b>KSh <span id="pay-total">0.00</span></b></p>
+    <h3>Supplier payables (admin / accountant)</h3>
+    <p>Total owed to suppliers: <b>KSh <span id="pay-total">0.00</span></b>
+      &nbsp; <label style="font-weight:normal"><input type="checkbox" id="pay-owing-only" checked onchange="loadPayables()"> Only suppliers we owe</label></p>
+    <div style="overflow-x:auto">
     <table class="data-table">
-      <thead><tr><th>Supplier</th><th>Owed (KSh)</th><th>Pay now</th><th>Method</th><th></th></tr></thead>
-      <tbody id="pay-body"><tr><td colspan="5">Loading...</td></tr></tbody>
+      <thead><tr><th>Supplier</th><th>Phone</th><th>Location</th><th>Products</th><th>Owed (KSh)</th><th>Pay now</th><th>Method</th><th></th><th></th></tr></thead>
+      <tbody id="pay-body"><tr><td colspan="9">Loading...</td></tr></tbody>
     </table>
+    </div>
     <div id="pay-msg" style="margin-top:10px"></div>
+  </div>
+  <div class="card" id="sup-stmt-card" style="display:none">
+    <h3 id="sup-stmt-title">Statement</h3>
+    <p id="sup-stmt-meta" style="color:#555"></p>
+    <p>From <input type="date" id="sup-stmt-from"> to <input type="date" id="sup-stmt-to">
+      <button class="btn-sm" onclick="loadSupplierStatement()">Apply</button>
+      <button class="btn-sm btn-primary" onclick="openSupplierStatementPdf()">PDF</button>
+      <button class="btn-sm" onclick="document.getElementById('sup-stmt-card').style.display='none'">Close</button></p>
+    <div style="overflow-x:auto">
+    <table class="data-table">
+      <thead><tr><th>Date</th><th>Ref</th><th>Description</th><th>Owed</th><th>Paid</th><th>Balance</th></tr></thead>
+      <tbody id="sup-stmt-body"></tbody>
+    </table>
+    </div>
   </div>
 </div>
 <script>
+let supStmtId = null;
+const supMoney = v => Number(v || 0).toLocaleString('en-KE', {minimumFractionDigits: 2, maximumFractionDigits: 2});
 async function loadPayables() {
   const body = document.getElementById('pay-body');
-  const r = await fetch('/api/admin/payables', {credentials: 'same-origin'});
-  if (!r.ok) { body.innerHTML = '<tr><td colspan="5">Cannot load payables.</td></tr>'; return; }
+  const owingOnly = document.getElementById('pay-owing-only').checked;
+  const r = await fetch('/api/admin/payables' + (owingOnly ? '?owing=1' : ''), {credentials: 'same-origin'});
+  if (!r.ok) { body.innerHTML = '<tr><td colspan="9">Cannot load payables.</td></tr>'; return; }
   const d = await r.json();
-  document.getElementById('pay-total').textContent = d.total_owed.toFixed(2);
-  const rows = d.suppliers.filter(s => s.owed > 0.004);
-  body.innerHTML = rows.map(s =>
-    `<tr><td>${retailEsc(s.name)}</td><td>${s.owed.toFixed(2)}</td>
-     <td><input type="number" min="0" step="0.01" id="pay-amt-${s.supplier_id}" value="${s.owed}" style="width:120px;padding:6px"></td>
+  document.getElementById('pay-total').textContent = supMoney(d.total_owed);
+  body.innerHTML = d.suppliers.map(s => {
+    const owes = s.owed > 0.004;
+    const products = (s.products.length ? s.products.join(', ') : (s.items_dealing || '')) || '-';
+    return `<tr><td>${retailEsc(s.name)}</td><td>${retailEsc(s.phone || '-')}</td><td>${retailEsc(s.location || '-')}</td>
+     <td style="max-width:220px">${retailEsc(products)}</td><td>${supMoney(s.owed)}</td>` + (owes ?
+     `<td><input type="number" min="0" step="0.01" id="pay-amt-${s.supplier_id}" value="${s.owed}" style="width:110px;padding:6px"></td>
      <td><select id="pay-method-${s.supplier_id}" style="padding:6px"><option value="CASH">Cash</option><option value="MPESA">M-Pesa</option><option value="BANK">Bank</option></select></td>
-     <td><button class="btn-sm btn-primary" onclick="paySupplier(${s.supplier_id})">Pay</button></td></tr>`
-  ).join('') || '<tr><td colspan="5">No supplier debts.</td></tr>';
+     <td><button class="btn-sm btn-primary" onclick="paySupplier(${s.supplier_id})">Pay</button></td>` :
+     '<td></td><td></td><td></td>') +
+     `<td><button class="btn-sm" onclick="showSupplierStatement(${s.supplier_id}, '${retailEsc(s.name).replace(/'/g, '')}')">Statement</button></td></tr>`;
+  }).join('') || '<tr><td colspan="9">No suppliers to show.</td></tr>';
 }
 async function paySupplier(id) {
   const amount = parseFloat(document.getElementById('pay-amt-' + id).value);
@@ -37,6 +61,39 @@ async function paySupplier(id) {
   msg.innerHTML = d.status === 'success'
     ? '<span style="color:green">Paid. Reference ' + retailEsc(d.ref) + '.</span>'
     : '<span style="color:red">' + retailEsc(d.message) + '</span>';
-  if (d.status === 'success') loadPayables();
+  if (d.status === 'success') { loadPayables(); if (supStmtId === id) loadSupplierStatement(); }
+}
+function showSupplierStatement(id, name) {
+  supStmtId = id;
+  document.getElementById('sup-stmt-from').value = '';
+  document.getElementById('sup-stmt-to').value = '';
+  document.getElementById('sup-stmt-title').textContent = 'Statement: ' + name;
+  document.getElementById('sup-stmt-card').style.display = '';
+  loadSupplierStatement();
+  document.getElementById('sup-stmt-card').scrollIntoView({behavior: 'smooth'});
+}
+function supStmtQuery() {
+  const p = new URLSearchParams();
+  const f = document.getElementById('sup-stmt-from').value, t = document.getElementById('sup-stmt-to').value;
+  if (f) p.set('from', f);
+  if (t) p.set('to', t);
+  const q = p.toString();
+  return q ? '?' + q : '';
+}
+async function loadSupplierStatement() {
+  const body = document.getElementById('sup-stmt-body');
+  const r = await fetch('/api/admin/payables/' + supStmtId + '/statement' + supStmtQuery(), {credentials: 'same-origin'});
+  const d = await r.json().catch(() => ({status: 'error'}));
+  if (d.status !== 'success') { body.innerHTML = '<tr><td colspan="6">Cannot load the statement.</td></tr>'; return; }
+  document.getElementById('sup-stmt-meta').innerHTML =
+    retailEsc((d.phone || 'no phone') + ' | ' + (d.location || 'no location') + ' | supplies: ' + (d.products.join(', ') || d.items_dealing || 'not recorded')) +
+    '<br>Opening ' + supMoney(d.opening_balance) + ' | Goods on account ' + supMoney(d.total_purchases) +
+    ' | Paid ' + supMoney(d.total_payments) + ' | <b>Closing ' + supMoney(d.closing_balance) + '</b>';
+  body.innerHTML = d.entries.map(e => `<tr><td>${retailEsc(e.date)}</td><td>${retailEsc(e.ref)}</td><td>${retailEsc(e.description)}</td>
+    <td>${e.debit ? supMoney(e.debit) : ''}</td><td>${e.credit ? supMoney(e.credit) : ''}</td><td>${supMoney(e.balance)}</td></tr>`).join('')
+    || '<tr><td colspan="6">No activity in this period.</td></tr>';
+}
+function openSupplierStatementPdf() {
+  window.open('/api/admin/payables/' + supStmtId + '/statement.pdf' + supStmtQuery(), '_blank');
 }
 </script>

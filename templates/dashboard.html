@@ -91,6 +91,7 @@ input, select, textarea {
   <section class="nav-group" data-group="Reports"><button type="button" class="nav-category-toggle" aria-expanded="false" onclick="toggleNavGroup(this)">Reports <span>▾</span></button><div class="nav-group-subnav">
     <button class="tab-btn" data-roles="admin,accountant,sales,factory" onclick="showTab('sales-tab')">Sales history</button>
     <button class="tab-btn" data-roles="admin,accountant" onclick="showTab('insights-tab'); loadInsights();">Insights</button>
+    <button class="tab-btn" data-roles="admin,accountant" onclick="showTab('costs-tab'); loadCostsTab();">Costs &amp; repricing</button>
     <button class="tab-btn" data-roles="admin,accountant,sales,factory" onclick="showTab('report-tab'); loadDailyReport();">Daily report</button>
   </div></section>
   <section class="nav-group" data-group="Inventory"><button type="button" class="nav-category-toggle" aria-expanded="false" onclick="toggleNavGroup(this)">Inventory <span>▾</span></button><div class="nav-group-subnav">
@@ -115,6 +116,7 @@ input, select, textarea {
 {% include "tabs/factory_tab.html" %}
 {% include "tabs/retail_tab.html" %}
 {% include "tabs/insights_tab.html" %}
+{% include "tabs/costs_tab.html" %}
 {% include "tabs/bagprices_tab.html" %}
 {% include "tabs/payables_tab.html" %}
 
