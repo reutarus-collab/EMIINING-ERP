@@ -1,6 +1,6 @@
 import os
 
-from flask import Flask, jsonify, render_template, request, send_from_directory
+from flask import Flask, g, jsonify, redirect, render_template, request, send_from_directory
 from flask_migrate import Migrate
 
 from services.db import db, init_db
@@ -74,7 +74,14 @@ def create_app(config=None):
     @app.route('/')
     @roles_required(*ALL_STAFF)
     def dashboard():
+        if g.user.role == 'investor':
+            return redirect('/investor')
         return render_template('dashboard.html')
+
+    @app.route('/investor')
+    @roles_required('admin', 'accountant')      # an investor is checked as an accountant, but only for reads
+    def investor_page():
+        return render_template('investor.html')
 
     @app.route('/api/locations', methods=['GET'])
     @roles_required(*ALL_STAFF)

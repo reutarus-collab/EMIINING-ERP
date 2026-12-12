@@ -512,7 +512,7 @@ class User(db.Model):
     username = db.Column(db.String(50), unique=True, nullable=False)
     password_hash = db.Column(db.String(255), nullable=False)
     full_name = db.Column(db.String(100))
-    role = db.Column(db.String(20), nullable=False)       # admin / accountant / sales / warehouse
+    role = db.Column(db.String(20), nullable=False)       # admin / accountant / sales / warehouse / factory / investor (read-only)
     location = db.Column(db.String(30), nullable=False)   # factory / branch1
     location_id = db.Column(db.Integer, db.ForeignKey('locations.id'))
     active = db.Column(db.Boolean, default=True)
@@ -521,7 +521,11 @@ class User(db.Model):
     locked_until = db.Column(db.DateTime)
 
     def set_password(self, pw):
-        if not pw.isdigit() or len(pw) != 4:
+        if self.role == 'investor':
+            # a read-only outside user signs in over the internet: a real password, not a till PIN
+            if len(pw) < 10 or pw.isdigit():
+                raise ValueError('An investor password needs at least 10 characters and cannot be only digits.')
+        elif not pw.isdigit() or len(pw) != 4:
             raise ValueError('User PINs must be exactly four numeric digits.')
         self.password_hash = generate_password_hash(pw)
 

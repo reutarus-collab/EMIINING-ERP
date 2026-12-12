@@ -2,7 +2,7 @@ import getpass
 from app import app
 from services.models import db, User, Location
 
-ROLES = ('admin', 'accountant', 'sales', 'warehouse', 'factory')
+ROLES = ('admin', 'accountant', 'sales', 'warehouse', 'factory', 'investor')
 with app.app_context():
     db.create_all()
     name = input('Username: ').strip().lower()
@@ -19,8 +19,12 @@ with app.app_context():
     except ValueError:
         location = None
     assert role in ROLES and (role in ('admin', 'accountant') or location), 'choose a valid role and exact outlet ID'
-    pw = getpass.getpass('Four-digit PIN: ')
-    assert pw.isdigit() and len(pw) == 4, 'PIN must be exactly 4 digits'
+    if role == 'investor':
+        pw = getpass.getpass('Password (at least 10 characters, not a PIN): ')
+        assert len(pw) >= 10 and not pw.isdigit(), 'Investor password: at least 10 characters and not only digits'
+    else:
+        pw = getpass.getpass('Four-digit PIN: ')
+        assert pw.isdigit() and len(pw) == 4, 'PIN must be exactly 4 digits'
     if User.query.filter_by(username=name).first():
         raise SystemExit('username already exists')
     u = User(username=name, full_name=full, role=role,

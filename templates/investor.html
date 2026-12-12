@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Investor view</title>
+<style>
+  :root { --ink:#1f2933; --mute:#667085; --line:#e4e7ec; --bg:#f6f7f9; --card:#fff; --good:#067647; --bad:#b42318; --accent:#1d4ed8; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color:var(--ink); background:var(--bg); }
+  header { background:#fff; border-bottom:1px solid var(--line); padding:12px 16px; display:flex; align-items:center; justify-content:space-between; gap:8px; position:sticky; top:0; z-index:5; }
+  header h1 { font-size:1.05rem; margin:0; }
+  header small { color:var(--mute); display:block; font-weight:400; font-size:.78rem; }
+  header a { color:var(--accent); text-decoration:none; font-size:.9rem; }
+  main { max-width:900px; margin:0 auto; padding:12px 12px 48px; }
+  .bar { display:flex; flex-wrap:wrap; gap:8px; align-items:end; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:10px; }
+  .bar label { font-size:.78rem; color:var(--mute); display:flex; flex-direction:column; gap:3px; }
+  .bar input { padding:8px; border:1px solid var(--line); border-radius:8px; font-size:.95rem; }
+  .bar button { padding:9px 14px; border:0; border-radius:8px; background:var(--accent); color:#fff; font-size:.95rem; }
+  .bar .quick { background:#eef2ff; color:var(--accent); }
+  h2 { font-size:.82rem; letter-spacing:.04em; text-transform:uppercase; color:var(--mute); margin:22px 4px 8px; }
+  .grid { display:grid; grid-template-columns:repeat(2, 1fr); gap:8px; }
+  @media (min-width:640px) { .grid { grid-template-columns:repeat(4, 1fr); } }
+  .kpi { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:12px; }
+  .kpi span { display:block; font-size:.76rem; color:var(--mute); }
+  .kpi b { display:block; font-size:1.2rem; margin-top:4px; word-break:break-word; }
+  .kpi small { color:var(--mute); font-size:.74rem; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:4px 12px; overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; font-size:.9rem; }
+  td, th { padding:8px 4px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }
+  tr:last-child td { border-bottom:0; }
+  td.n, th.n { text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }
+  tr.total td { font-weight:700; border-top:2px solid var(--line); }
+  .neg { color:var(--bad); } .pos { color:var(--good); }
+  .note { color:var(--mute); font-size:.78rem; margin:8px 4px; line-height:1.45; }
+  .err { background:#fef3f2; border:1px solid #fecdca; color:var(--bad); border-radius:10px; padding:10px; margin:10px 0; font-size:.9rem; }
+  .spark { display:flex; align-items:flex-end; gap:4px; height:70px; padding:8px 0; }
+  .spark i { flex:1; background:#93c5fd; border-radius:3px 3px 0 0; min-height:2px; }
+  .ro { font-size:.72rem; background:#eef2ff; color:var(--accent); border-radius:999px; padding:2px 8px; margin-left:6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Investor view <span class="ro">read-only</span><small id="outlet"></small></h1>
+  <a href="/logout">Log out</a>
+</header>
+<main>
+  <div class="bar">
+    <label>From <input type="date" id="start"></label>
+    <label>To <input type="date" id="end"></label>
+    <button type="button" onclick="loadAll()">Show</button>
+    <button type="button" class="quick" onclick="quick('month')">This month</button>
+    <button type="button" class="quick" onclick="quick(30)">Last 30 days</button>
+    <button type="button" class="quick" onclick="quick('year')">This year</button>
+  </div>
+  <div id="errors"></div>
+
+  <h2>This period</h2>
+  <div class="grid" id="kpis"></div>
+
+  <h2>Where the business stands (at the end date)</h2>
+  <div class="grid" id="position"></div>
+
+  <h2>Sales, last 7 days</h2>
+  <div class="card"><div class="spark" id="spark"></div><table id="days"></table></div>
+
+  <h2>Profit and loss</h2>
+  <div class="card"><table id="pl"></table></div>
+
+  <h2>Balance sheet</h2>
+  <div class="card"><table id="bs"></table></div>
+  <p class="note" id="bsnote"></p>
+
+  <h2>Cash flow</h2>
+  <div class="card"><table id="cf"></table></div>
+
+  <h2>Owed to suppliers</h2>
+  <div class="card"><table id="pay"></table></div>
+
+  <h2>Best sellers (this month)</h2>
+  <div class="card"><table id="top"></table></div>
+
+  <h2>Stock on hand</h2>
+  <div class="card"><table id="stock"></table></div>
+
+  <p class="note">Read-only. Figures come straight from the shop's ledger and stock records. Nothing on this page can be changed from here.</p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const money = v => (v == null || isNaN(v)) ? '-' : 'KSh ' + Number(v).toLocaleString('en-KE', {minimumFractionDigits:0, maximumFractionDigits:0});
+const cls = v => Number(v) < 0 ? 'neg' : '';
+const iso = d => d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+let LOC = null;
+
+function quick(kind) {
+  const end = new Date(), start = new Date();
+  if (kind === 'month') start.setDate(1);
+  else if (kind === 'year') { start.setMonth(0); start.setDate(1); }
+  else start.setDate(end.getDate() - (kind - 1));
+  $('start').value = iso(start); $('end').value = iso(end);
+  loadAll();
+}
+
+async function get(url) {
+  const r = await fetch(url, {credentials:'same-origin'});
+  if (r.status === 401) { location.href = '/login'; throw new Error('Signed out'); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.message || data.error || ('Could not load ' + url));
+  return data;
+}
+const safe = (p, label, errs) => p.catch(e => { errs.push(label + ': ' + e.message); return null; });
+
+function rows(list, empty) {
+  return list.length ? list.join('') : `<tr><td>${esc(empty || 'Nothing to show')}</td></tr>`;
+}
+
+async function loadAll() {
+  const errs = [];
+  const start = $('start').value, end = $('end').value;
+  const q = `start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`;
+  if (!LOC) {
+    try {
+      const me = await get('/api/me');
+      const locs = await get('/api/locations');
+      LOC = me.location_id || (locs[0] && locs[0].id);
+      const l = locs.find(x => x.id === LOC) || locs[0];
+      $('outlet').textContent = l ? l.name : '';
+    } catch (e) { $('errors').innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  }
+  const lq = 'location_id=' + encodeURIComponent(LOC);
+  const [pl, tb, cf, pay, trend, top, stock] = await Promise.all([
+    safe(get('/api/reports/profit-loss?' + q), 'Profit and loss', errs),
+    safe(get('/api/reports/trial-balance?end=' + encodeURIComponent(end)), 'Balance sheet', errs),
+    safe(get('/api/reports/cash-flow?' + q), 'Cash flow', errs),
+    safe(get('/api/admin/payables'), 'Suppliers', errs),
+    safe(get('/api/dashboard/trend?' + lq), 'Sales trend', errs),
+    safe(get('/api/sales-history/top-products?limit=8&period=this_month&' + lq), 'Best sellers', errs),
+    safe(get('/api/stock?' + lq), 'Stock', errs),
+  ]);
+  $('errors').innerHTML = errs.map(m => `<div class="err">${esc(m)}</div>`).join('');
+
+  // ---- balances at the end date, from the trial balance
+  let bal = {};
+  if (tb) for (const r of tb.rows) bal[r.code] = {name: r.name, cat: r.category, net: Number(r.debit) - Number(r.credit)};
+  const sumCat = cat => Object.values(bal).filter(b => b.cat === cat).reduce((a, b) => a + b.net, 0);
+  const assets = sumCat('ASSET'), liabilities = -sumCat('LIABILITY'), equityBooked = -sumCat('EQUITY');
+  const profitToDate = -Object.values(bal).filter(b => !['ASSET','LIABILITY','EQUITY'].includes(b.cat)).reduce((a, b) => a + b.net, 0);
+  const cashNow = ['1000','1010','1020'].reduce((a, c) => a + (bal[c] ? bal[c].net : 0), 0);
+
+  $('kpis').innerHTML = pl ? [
+    ['Net sales', money(pl.net_sales), ''],
+    ['Gross profit', money(pl.gross_profit), pl.gross_margin_pct != null ? pl.gross_margin_pct + '% margin' : ''],
+    ['Expenses', money(pl.expenses_total), ''],
+    ['Net profit', `<span class="${cls(pl.net_profit)}" style="display:inline;font-size:inherit;color:inherit">${money(pl.net_profit)}</span>`, ''],
+  ].map(k => `<div class="kpi"><span>${k[0]}</span><b>${k[1]}</b><small>${esc(k[2])}</small></div>`).join('') : '';
+
+  $('position').innerHTML = tb ? [
+    ['Cash, M-Pesa and bank', money(cashNow)],
+    ['Stock (at cost)', money(bal['1200'] ? bal['1200'].net : 0)],
+    ['Owed by customers', money(bal['1300'] ? bal['1300'].net : 0)],
+    ['Owed to suppliers', money(bal['2000'] ? -bal['2000'].net : 0)],
+  ].map(k => `<div class="kpi"><span>${k[0]}</span><b>${k[1]}</b></div>`).join('') : '';
+
+  // ---- sales, last 7 days
+  if (trend && trend.days) {
+    const max = Math.max(1, ...trend.days.map(d => d.sales));
+    $('spark').innerHTML = trend.days.map(d => `<i title="${esc(d.date)}" style="height:${Math.round(d.sales / max * 100)}%"></i>`).join('');
+    $('days').innerHTML = trend.days.slice().reverse().map(d =>
+      `<tr><td>${esc(d.date)}</td><td class="n">${money(d.sales)}</td><td class="n" style="color:var(--mute)">${d.credit ? 'on credit ' + money(d.credit) : ''}</td></tr>`).join('');
+  } else { $('spark').innerHTML = ''; $('days').innerHTML = ''; }
+
+  // ---- P&L
+  if (pl) {
+    const L = (name, v, bold) => `<tr class="${bold ? 'total' : ''}"><td>${esc(name)}</td><td class="n ${cls(v)}">${money(v)}</td></tr>`;
+    $('pl').innerHTML = [
+      L('Sales', pl.gross_sales), pl.returns_total ? L('Returns', -pl.returns_total) : '', L('Net sales', pl.net_sales, true),
+      L('Cost of goods sold', -pl.cogs), L('Gross profit', pl.gross_profit, true),
+      ...pl.other_income.map(r => L(r.name, r.amount)),
+      ...pl.expenses.map(r => L(r.name, -r.amount)),
+      L('Net profit', pl.net_profit, true),
+    ].join('');
+  } else $('pl').innerHTML = '';
+
+  // ---- Balance sheet
+  if (tb) {
+    const section = cat => Object.entries(bal).filter(([, b]) => b.cat === cat)
+      .map(([c, b]) => `<tr><td>${esc(b.name)}</td><td class="n">${money(cat === 'ASSET' ? b.net : -b.net)}</td></tr>`);
+    const equity = equityBooked + profitToDate;
+    $('bs').innerHTML = [
+      '<tr><th>Assets</th><th></th></tr>', ...section('ASSET'), `<tr class="total"><td>Total assets</td><td class="n">${money(assets)}</td></tr>`,
+      '<tr><th>Liabilities</th><th></th></tr>', ...section('LIABILITY'), `<tr class="total"><td>Total liabilities</td><td class="n">${money(liabilities)}</td></tr>`,
+      '<tr><th>Owner equity</th><th></th></tr>', ...section('EQUITY'),
+      `<tr><td>Profit since the opening balance</td><td class="n ${cls(profitToDate)}">${money(profitToDate)}</td></tr>`,
+      `<tr class="total"><td>Total equity</td><td class="n">${money(equity)}</td></tr>`,
+    ].join('');
+    const diff = Math.round(assets - liabilities - equity);
+    $('bsnote').textContent = diff === 0 ? 'Assets less liabilities equals equity: the books balance.' : 'Check: assets less liabilities differs from equity by ' + money(diff) + '.';
+  } else { $('bs').innerHTML = ''; $('bsnote').textContent = ''; }
+
+  // ---- Cash flow
+  if (cf) {
+    const out = [`<tr><td>Opening cash</td><td class="n">${money(cf.opening_cash)}</td></tr>`];
+    for (const g of cf.groups) for (const l of g.lines) out.push(`<tr><td>${esc(l.label)}</td><td class="n ${cls(l.amount)}">${money(l.amount)}</td></tr>`);
+    out.push(`<tr class="total"><td>Closing cash</td><td class="n">${money(cf.closing_cash)}</td></tr>`);
+    $('cf').innerHTML = out.join('');
+  } else $('cf').innerHTML = '';
+
+  // ---- Suppliers
+  if (pay) {
+    $('pay').innerHTML = '<tr><th>Supplier</th><th class="n">Owed</th><th class="n">Paid so far</th><th></th></tr>' + rows(pay.suppliers.map(s =>
+      `<tr><td>${esc(s.name)}</td><td class="n">${money(s.owed)}</td><td class="n">${money(s.total_paid)}</td>` +
+      `<td><a href="/api/admin/payables/${encodeURIComponent(s.supplier_id)}/statement.pdf" target="_blank" rel="noopener">Statement</a></td></tr>`), 'No supplier balances') +
+      `<tr class="total"><td>Total owed</td><td class="n">${money(pay.total_owed)}</td><td></td><td></td></tr>`;
+  } else $('pay').innerHTML = '';
+
+  // ---- Best sellers and stock
+  const items = top && (top.items || top.products || top.rows) || [];
+  $('top').innerHTML = rows(items.map(t => `<tr><td>${esc(t.name || t.product)}</td><td class="n">${money(t.sales != null ? t.sales : t.net_sales)}</td></tr>`), 'No sales this month');
+  if (stock) {
+    const list = stock.filter(s => Number(s.stock_kg) > 0).sort((a, b) => b.stock_kg - a.stock_kg);
+    $('stock').innerHTML = '<tr><th>Item</th><th class="n">On hand (kg)</th></tr>' + rows(list.slice(0, 25).map(s =>
+      `<tr><td>${esc(s.name)}</td><td class="n">${Number(s.stock_kg).toLocaleString('en-KE', {maximumFractionDigits:1})}</td></tr>`), 'No stock') +
+      (list.length > 25 ? `<tr><td colspan="2" style="color:var(--mute)">and ${list.length - 25} more items</td></tr>` : '');
+  } else $('stock').innerHTML = '';
+}
+quick('month');
+</script>
+</body>
+</html>

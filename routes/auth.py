@@ -33,6 +33,13 @@ ROLE_ALLOW = {
                 '/api/sales-history', '/api/expenses', '/api/customers', '/api/receipts', '/api/price-list.pdf'),
 }
 
+# Read-only investor role. Enforced here at the gate (GET/HEAD only, named paths only), so a route that
+# forgets to name its roles still cannot be written to or reached by an investor.
+INVESTOR_EXACT = ('/', '/investor', '/logout', '/api/me', '/api/locations', '/api/dashboard/trend',
+                  '/api/reports/profit-loss', '/api/reports/trial-balance', '/api/reports/cash-flow',
+                  '/api/sales-history/summary', '/api/sales-history/top-products', '/api/stock')
+INVESTOR_PREFIX = ('/api/admin/payables',)
+
 LOGIN_HTML = """<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Emining ERP</title>
@@ -42,7 +49,7 @@ LOGIN_HTML = """<!doctype html>
 <form method="post">
 <input name="username" placeholder="Username" autocomplete="username" required
  style="width:100%;padding:10px;margin:6px 0"><br>
-<input name="password" type="password" placeholder="4-digit PIN"
+<input name="password" type="password" placeholder="PIN or password"
  autocomplete="current-password" required style="width:100%;padding:10px;margin:6px 0"><br>
 <button style="width:100%;padding:10px">Log in</button>
 </form>
@@ -77,6 +84,10 @@ def _blocked(ip):
 def _allowed(role, path):
     if role in ('admin', 'accountant'):
         return True
+    if role == 'investor':
+        if request.method not in ('GET', 'HEAD'):
+            return False
+        return path in INVESTOR_EXACT or any(path == p or path.startswith(p + '/') for p in INVESTOR_PREFIX)
     for p in ROLE_ALLOW.get(role, ()):
         if p == '/':
             if path == '/':
@@ -143,7 +154,8 @@ def roles_required(*roles):
     def deco(f):
         @wraps(f)
         def wrapper(*a, **kw):
-            if g.user.role not in roles:
+            effective = 'accountant' if g.user.role == 'investor' else g.user.role   # reads only: see _allowed
+            if effective not in roles:
                 abort(403)
             return f(*a, **kw)
         wrapper.allowed_roles = frozenset(roles)
@@ -207,6 +219,14 @@ def init_auth(app):
         from services import business_hours
         if business_hours.enforced() and (request.path.startswith('/api/') or request.path == '/'):
             business_hours.sweep_stale_tills()      # tills left open past closing time are closed by the system
+        if u.role == 'investor':
+            # The ledger is not split by outlet, so company-wide statements are only safe to show when the
+            # whole database is one outlet. Fail closed anywhere else (for example, the shared Emining database).
+            from services.models import Location
+            if Location.query.count() != 1 or not u.location_id:
+                if request.path.startswith('/api/'):
+                    return jsonify(error='forbidden', message='Investor logins only work on a single-outlet database.'), 403
+                abort(403)
         if not _allowed(u.role, request.path):
             if request.path.startswith('/api/'):
                 return jsonify(error='forbidden'), 403
